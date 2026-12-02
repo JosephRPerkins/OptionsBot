@@ -1,5 +1,5 @@
 """Order placement. Paper trading only, dry-run by default."""
-from typing import List
+from typing import Dict, List
 
 import pandas as pd
 from alpaca.trading.enums import OrderSide, QueryOrderStatus, TimeInForce
@@ -7,14 +7,18 @@ from alpaca.trading.requests import GetOrdersRequest, LimitOrderRequest
 
 from .config import RISK, Credentials, RiskSettings
 from .data import Clients
-from .risk import Decision, Exposure, evaluate, exposure_from
+from .risk import Decision, Exposure, evaluate, exposure_from, underlying_of
 
 
-def load_exposure(clients: Clients) -> Exposure:
-    positions = clients.trading.get_all_positions()
-    open_orders = clients.trading.get_orders(
+def load_exposure(clients: Clients, log=None) -> Exposure:
+    positions = list(clients.trading.get_all_positions())
+    open_orders = list(clients.trading.get_orders(
         GetOrdersRequest(status=QueryOrderStatus.OPEN, limit=500)
-    )
+    ))
+    if log is not None:
+        log.account(clients.trading.get_account())
+        log.positions([p for p in positions if underlying_of(p.symbol)])
+        log.orders(open_orders)
     return exposure_from(positions, open_orders)
 
 
@@ -40,8 +44,12 @@ def plan_trades(
     return plans
 
 
-def submit(clients: Clients, plans: List[dict]) -> None:
-    """Send approved plans to Alpaca as day limit buy orders."""
+def submit(clients: Clients, plans: List[dict]) -> Dict[str, str]:
+    """Send approved plans to Alpaca as day limit buy orders. Returns {contract: order_id}.
+
+    A failed order is reported and skipped so one bad order doesn't stop the rest.
+    """
+    order_ids: Dict[str, str] = {}
     for p in plans:
         d: Decision = p["decision"]
         if not d.approved:
@@ -53,8 +61,15 @@ def submit(clients: Clients, plans: List[dict]) -> None:
             time_in_force=TimeInForce.DAY,
             limit_price=d.limit_price,
         )
-        order = clients.trading.submit_order(req)
+        try:
+            order = clients.trading.submit_order(req)
+        except Exception as e:
+            print(f"FAILED to submit {p['contract']}: {e}")
+            p["submit_error"] = str(e)
+            continue
+        order_ids[p["contract"]] = str(order.id)
         print(f"Submitted: {p['contract']} x{d.qty} @ {d.limit_price} (order {order.id})")
+    return order_ids
 
 
 def require_paper(creds: Credentials) -> None:

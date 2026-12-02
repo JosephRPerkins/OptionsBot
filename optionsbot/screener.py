@@ -1,10 +1,13 @@
-"""Screener and trade planner.
+"""Screener, trade planner, exit manager and data export. Paper trading only.
 
-    python -m optionsbot              # scan only, prints candidates
-    python -m optionsbot trade        # scan + risk check, prints planned orders (dry run)
+    python -m optionsbot                  # scan only, prints candidates
+    python -m optionsbot trade            # scan + risk check, prints planned orders (dry run)
     python -m optionsbot trade --submit   # also sends approved orders to the PAPER account
-    python -m optionsbot manage       # show stale orders and exits (dry run)
+    python -m optionsbot manage           # show stale orders and exits (dry run)
     python -m optionsbot manage --submit  # cancel/sell on the PAPER account
+    python -m optionsbot export [--date YYYY-MM-DD]   # dump the logbook to CSV files
+
+Every run writes everything it reads and decides to the SQLite logbook (see logbook.py).
 """
 import argparse
 
@@ -13,12 +16,17 @@ import pandas as pd
 from .config import SETTINGS, Credentials
 from .contracts import pick_contract
 from .data import Clients, get_daily_bars
+from .logbook import Logbook, export_csv, settings_snapshot
 from .manage import manage
 from .orders import load_exposure, plan_trades, require_paper, submit
-from .signals import analyse_stock
+from .signals import analyse_stock_detailed
+
+DISPLAY_COLS = ["symbol", "side", "spot", "contract", "strike", "expiry", "dte", "bid", "ask",
+                "mid", "spread_pct", "open_interest", "iv", "iv_rv", "delta"]
 
 
-def scan(clients: Clients) -> pd.DataFrame:
+def scan(clients: Clients, log: Logbook) -> pd.DataFrame:
+    """Scan the universe. Every symbol and every contract considered is logged."""
     s = SETTINGS
     bars = get_daily_bars(clients, s.universe, s)
     available = set(bars.index.get_level_values(0))
@@ -26,15 +34,28 @@ def scan(clients: Clients) -> pd.DataFrame:
     candidates = []
     for symbol in s.universe:
         if symbol not in available:
+            log.underlying_scan({"symbol": symbol, "reject_reason": "no data returned"})
             continue
-        signal = analyse_stock(bars.loc[symbol], s)
+
+        df = bars.loc[symbol]
+        log.bars(symbol, df)
+        signal, rec = analyse_stock_detailed(df, s)
+
         if signal is None:
+            rec["contract_result"] = "not attempted (no signal)"
+            log.underlying_scan({"symbol": symbol, **rec})
             continue
-        contract = pick_contract(
-            clients, symbol, signal.side, signal.price, signal.realised_vol, s
+
+        contract, result = pick_contract(
+            clients, symbol, signal.side, signal.price, signal.realised_vol, s, log
         )
+        rec["contract_result"] = result
+        if contract is None:
+            rec["reject_reason"] = result
+        log.underlying_scan({"symbol": symbol, **rec})
         if contract is None:
             continue
+
         candidates.append({
             "symbol": symbol,
             "side": signal.side,
@@ -44,41 +65,26 @@ def scan(clients: Clients) -> pd.DataFrame:
     return pd.DataFrame(candidates)
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(prog="optionsbot")
-    sub = parser.add_subparsers(dest="cmd")
-    trade = sub.add_parser("trade", help="plan (and optionally place) orders")
-    trade.add_argument(
-        "--submit", action="store_true",
-        help="actually send approved orders to the paper account (default: dry run)",
-    )
-    manage_cmd = sub.add_parser(
-        "manage", help="cancel stale buy orders and sell positions that hit exit rules"
-    )
-    manage_cmd.add_argument(
-        "--submit", action="store_true",
-        help="actually cancel/sell on the paper account (default: dry run)",
-    )
-    args = parser.parse_args()
+def log_plans(log: Logbook, plans, order_ids=None, submitted: bool = False) -> None:
+    """Record every trade decision: BUY for approved plans, IGNORE for risk rejections."""
+    order_ids = order_ids or {}
+    for p in plans:
+        d = p["decision"]
+        if d.approved:
+            err = p.get("submit_error")
+            log.decision(
+                "BUY", d.reason if not err else f"{d.reason}; submit failed: {err}",
+                symbol=p["symbol"], contract=p["contract"], qty=d.qty,
+                limit_price=d.limit_price, premium=d.premium,
+                submitted=p["contract"] in order_ids, order_id=order_ids.get(p["contract"]),
+            )
+        else:
+            log.decision("IGNORE", d.reason, symbol=p["symbol"], contract=p["contract"],
+                         limit_price=d.limit_price)
 
-    creds = Credentials.from_env()
-    require_paper(creds)
-    clients = Clients(creds)
 
-    if args.cmd == "manage":
-        manage(clients, submit=args.submit)
-        return
-
-    df = scan(clients)
-    if df.empty:
-        print("No candidates today.")
-        return
-    print(df.to_string(index=False))
-
-    if args.cmd != "trade":
-        return
-
-    plans = plan_trades(df, load_exposure(clients))
+def run_trade(clients: Clients, log: Logbook, candidates: pd.DataFrame, do_submit: bool) -> None:
+    plans = plan_trades(candidates, load_exposure(clients, log))
     print("\nRisk check:")
     for p in plans:
         d = p["decision"]
@@ -87,10 +93,56 @@ def main() -> None:
         else:
             print(f"  SKIP {p['contract']}: {d.reason}")
 
-    if args.submit:
-        submit(clients, plans)
-    else:
+    order_ids = submit(clients, plans) if do_submit else {}
+    log_plans(log, plans, order_ids, do_submit)
+    if not do_submit:
         print("\nDry run only. Re-run with --submit to place these on the paper account.")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(prog="optionsbot")
+    sub = parser.add_subparsers(dest="cmd")
+    trade = sub.add_parser("trade", help="plan (and optionally place) orders")
+    trade.add_argument("--submit", action="store_true",
+                       help="send approved orders to the paper account (default: dry run)")
+    manage_cmd = sub.add_parser(
+        "manage", help="cancel stale buy orders and sell positions that hit exit rules")
+    manage_cmd.add_argument("--submit", action="store_true",
+                            help="actually cancel/sell on the paper account (default: dry run)")
+    export = sub.add_parser("export", help="write the logbook to CSV files for analysis")
+    export.add_argument("--date", help="only this run date, YYYY-MM-DD (default: everything)")
+    export.add_argument("--out", help="output folder (default: data/exports/<date or all>)")
+    args = parser.parse_args()
+
+    if args.cmd == "export":
+        print(f"Exported to {export_csv(out_dir=args.out, on_date=args.date)}")
+        return
+
+    creds = Credentials.from_env()
+    require_paper(creds)
+    clients = Clients(creds)
+
+    do_submit = bool(getattr(args, "submit", False))
+    log = Logbook(command=args.cmd or "scan", submit=do_submit, paper=creds.paper,
+                  settings=settings_snapshot())
+    print(f"Logging to {log.path} (run {log.run_id})")
+
+    try:
+        if args.cmd == "manage":
+            manage(clients, submit=do_submit, log=log)
+        else:
+            df = scan(clients, log)
+            if df.empty:
+                print("No candidates today.")
+            else:
+                cols = [c for c in DISPLAY_COLS if c in df.columns]
+                print(df[cols].to_string(index=False))
+                if args.cmd == "trade":
+                    run_trade(clients, log, df, do_submit)
+        log.finish("ok")
+    except Exception as e:
+        log.finish("error", f"{type(e).__name__}: {e}")
+        raise
 
 
 if __name__ == "__main__":
