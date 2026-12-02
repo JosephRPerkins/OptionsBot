@@ -2,7 +2,7 @@
 Alpaca-based options trading bot. Buy-only (long calls and puts), paper trading first.
 
 ## Status
-Dry-run screener only. It prints candidate contracts and places no orders.
+Screener plus risk-checked order planner. Orders are only sent with an explicit `--submit` flag, and only to the Alpaca paper account.
 
 ## How the screener works
 1. **Liquidity:** drops underlyings with low price or low average dollar volume.
@@ -16,7 +16,24 @@ All thresholds live in `optionsbot/config.py`.
 pip install -r requirements.txt
 cp .env.example .env      # then fill in your PAPER keys
 export $(grep -v '^#' .env | xargs)
-python -m optionsbot
+python -m optionsbot                  # scan only
+python -m optionsbot trade            # scan + risk check, prints planned orders (dry run)
+python -m optionsbot trade --submit   # also places approved orders on the PAPER account
+```
+
+## Risk rules
+Defined in `optionsbot/config.py` (`RiskSettings`) and enforced in `optionsbot/risk.py`. Since the bot only buys options, the premium paid is the maximum loss.
+- Max premium per trade and max contracts per trade
+- Max total premium across open positions and open orders
+- Max open positions, and max new trades per run
+- No second position in an underlying you already hold
+- Orders are day limit buys at the mid price (never above the ask)
+- The bot refuses to run if the account is not paper
+
+## Tests
+```bash
+pip install pytest
+python -m pytest tests -q
 ```
 
 ## Security
@@ -25,6 +42,6 @@ python -m optionsbot
 - The bot is configured for Alpaca paper trading.
 
 ## Roadmap
-- Order placement (limit orders at mid, with risk caps)
+- Order management (cancel stale orders, exits and profit/loss rules)
 - Daily logging of candidates and IV snapshots
 - Backtesting the underlying signal
