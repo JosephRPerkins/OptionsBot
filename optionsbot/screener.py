@@ -1,15 +1,22 @@
-"""Dry-run screener: prints candidate contracts, places no orders."""
+"""Screener and trade planner.
+
+    python -m optionsbot              # scan only, prints candidates
+    python -m optionsbot trade        # scan + risk check, prints planned orders (dry run)
+    python -m optionsbot trade --submit   # also sends approved orders to the PAPER account
+"""
+import argparse
+
 import pandas as pd
 
 from .config import SETTINGS, Credentials
 from .contracts import pick_contract
 from .data import Clients, get_daily_bars
+from .orders import load_exposure, plan_trades, require_paper, submit
 from .signals import analyse_stock
 
 
-def run() -> pd.DataFrame:
+def scan(clients: Clients) -> pd.DataFrame:
     s = SETTINGS
-    clients = Clients(Credentials.from_env())
     bars = get_daily_bars(clients, s.universe, s)
     available = set(bars.index.get_level_values(0))
 
@@ -35,8 +42,41 @@ def run() -> pd.DataFrame:
 
 
 def main() -> None:
-    df = run()
-    print("No candidates today." if df.empty else df.to_string(index=False))
+    parser = argparse.ArgumentParser(prog="optionsbot")
+    sub = parser.add_subparsers(dest="cmd")
+    trade = sub.add_parser("trade", help="plan (and optionally place) orders")
+    trade.add_argument(
+        "--submit", action="store_true",
+        help="actually send approved orders to the paper account (default: dry run)",
+    )
+    args = parser.parse_args()
+
+    creds = Credentials.from_env()
+    require_paper(creds)
+    clients = Clients(creds)
+
+    df = scan(clients)
+    if df.empty:
+        print("No candidates today.")
+        return
+    print(df.to_string(index=False))
+
+    if args.cmd != "trade":
+        return
+
+    plans = plan_trades(df, load_exposure(clients))
+    print("\nRisk check:")
+    for p in plans:
+        d = p["decision"]
+        if d.approved:
+            print(f"  BUY  {p['contract']} x{d.qty} @ {d.limit_price} (premium {d.premium})")
+        else:
+            print(f"  SKIP {p['contract']}: {d.reason}")
+
+    if args.submit:
+        submit(clients, plans)
+    else:
+        print("\nDry run only. Re-run with --submit to place these on the paper account.")
 
 
 if __name__ == "__main__":

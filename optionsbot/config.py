@@ -47,4 +47,19 @@ class Settings:
     max_iv_rv_ratio: float = 1.3
 
 
+@dataclass(frozen=True)
+class RiskSettings:
+    """Hard limits. Because the bot only buys options, premium paid is the max loss."""
+    # Max premium paid for a single trade, in account currency (USD). One contract
+    # covers 100 shares, so a 2.50 option costs 250.
+    max_premium_per_trade: float = 300.0
+    max_contracts_per_trade: int = 2
+    # Max premium committed across all open positions and open orders
+    max_total_premium: float = 1000.0
+    max_open_positions: int = 3
+    # Max new trades placed in a single run
+    max_new_trades_per_run: int = 2
+
+
 SETTINGS = Settings()
+RISK = RiskSettings()
