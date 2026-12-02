@@ -21,6 +21,7 @@ python -m optionsbot trade            # scan + risk check, prints planned orders
 python -m optionsbot trade --submit   # also places approved orders on the PAPER account
 python -m optionsbot manage           # show stale orders and exits (dry run)
 python -m optionsbot manage --submit  # cancel/sell on the PAPER account
+python -m optionsbot export           # dump the logbook to CSV files for analysis
 ```
 
 ## Risk rules
@@ -43,6 +44,22 @@ Defined in `optionsbot/config.py` (`ExitSettings`) and enforced in `optionsbot/e
 
 Run `manage` on a schedule (or by hand) during market hours. All of these numbers are starting guesses to tune on paper.
 
+## Logbook
+Every run records everything it reads and decides to one SQLite file (`data/optionsbot.db`, override with `OPTIONSBOT_DB`). The `data/` folder and `*.db` files are git-ignored because they hold account balances and positions. Each run gets a `run_id`, and every row links back to it. A logging failure prints a warning and never stops a run.
+
+| Table | What it holds |
+|---|---|
+| `runs` | command, dry-run or submit, paper flag, status, and the exact settings in force |
+| `account_snapshots` | equity, cash, buying power at the time of the run |
+| `underlying_bars` | daily open/high/low/close/volume/vwap for every symbol scanned |
+| `underlying_scans` | for every symbol: price, SMA50/200, 20-day high/low, 5- and 20-day returns, RSI, realised vol, liquidity pass/fail, signal, and the reason it was rejected |
+| `contract_candidates` | every option contract considered: bid/ask and sizes, last trade, open interest, IV, IV/RV, delta, gamma, theta, vega, rho, status (`selected`, `passed_not_selected`, `rejected`) and why |
+| `decisions` | every `BUY`, `IGNORE`, `SELL`, `KEEP`, `CANCEL` and `SKIP`, with reason, quantity, price, premium, whether an order was really sent, and the order id |
+| `position_snapshots` | option positions held, marked to the bid/ask, with days to expiry |
+| `order_snapshots` | open orders at the time of the run |
+
+Dry runs are logged too (`submitted = 0`), so you can see what the bot would have done before turning on `--submit`. `python -m optionsbot export` writes each table to CSV (add `--date YYYY-MM-DD` for one day).
+
 ## Tests
 ```bash
 pip install pytest
@@ -57,5 +74,6 @@ python -m pytest tests -q
 ## Roadmap
 - Signal-based exits (e.g. close a call if the underlying loses its breakout)
 - Scheduling `trade` and `manage` as background jobs with Telegram alerts
-- Daily logging of candidates and IV snapshots
+- Analysis notebook over the logbook (does the signal beat the premium paid?)
+- Forward outcomes: log what each ignored and bought contract was worth N days later
 - Backtesting the underlying signal

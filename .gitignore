@@ -13,7 +13,10 @@ venv/
 .pytest_cache/
 *.egg-info/
 
-# Local data and logs
+# Local data and logs (hold account balances and positions, never commit)
+*.db
+*.sqlite
+*.sqlite3
 data/
 logs/
 *.log
