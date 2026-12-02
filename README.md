@@ -2,7 +2,7 @@
 Alpaca-based options trading bot. Buy-only (long calls and puts), paper trading first.
 
 ## Status
-Screener plus risk-checked order planner. Orders are only sent with an explicit `--submit` flag, and only to the Alpaca paper account.
+Screener, risk-checked order planner and exit manager. Orders are only sent or cancelled with an explicit `--submit` flag, and only on the Alpaca paper account.
 
 ## How the screener works
 1. **Liquidity:** drops underlyings with low price or low average dollar volume.
@@ -19,6 +19,8 @@ export $(grep -v '^#' .env | xargs)
 python -m optionsbot                  # scan only
 python -m optionsbot trade            # scan + risk check, prints planned orders (dry run)
 python -m optionsbot trade --submit   # also places approved orders on the PAPER account
+python -m optionsbot manage           # show stale orders and exits (dry run)
+python -m optionsbot manage --submit  # cancel/sell on the PAPER account
 ```
 
 ## Risk rules
@@ -29,6 +31,17 @@ Defined in `optionsbot/config.py` (`RiskSettings`) and enforced in `optionsbot/r
 - No second position in an underlying you already hold
 - Orders are day limit buys at the mid price (never above the ask)
 - The bot refuses to run if the account is not paper
+
+## Exit rules
+Defined in `optionsbot/config.py` (`ExitSettings`) and enforced in `optionsbot/exits.py`. Profit and loss are measured on the bid (what you could actually sell for) against your average entry price.
+- Take profit at +50%, sold at the mid price
+- Stop loss at -50%, sold at the bid so it fills
+- Time exit at 7 days to expiry or less, sold at the bid (time decay accelerates near expiry)
+- Unfilled buy orders older than 60 minutes are cancelled
+- Positions that already have an open sell order are left alone
+- If a position near expiry has no usable quote, it is flagged for manual closing rather than guessed at
+
+Run `manage` on a schedule (or by hand) during market hours. All of these numbers are starting guesses to tune on paper.
 
 ## Tests
 ```bash
@@ -42,6 +55,7 @@ python -m pytest tests -q
 - The bot is configured for Alpaca paper trading.
 
 ## Roadmap
-- Order management (cancel stale orders, exits and profit/loss rules)
+- Signal-based exits (e.g. close a call if the underlying loses its breakout)
+- Scheduling `trade` and `manage` as background jobs with Telegram alerts
 - Daily logging of candidates and IV snapshots
 - Backtesting the underlying signal

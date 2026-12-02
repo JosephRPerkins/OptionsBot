@@ -61,5 +61,16 @@ class RiskSettings:
     max_new_trades_per_run: int = 2
 
 
+@dataclass(frozen=True)
+class ExitSettings:
+    """When to sell what we hold. Profit and loss are measured on the bid, i.e. what
+    we could actually sell for, versus the average entry price."""
+    take_profit_pct: float = 0.50    # sell once up 50%
+    stop_loss_pct: float = 0.50      # sell once down 50%
+    min_dte: int = 7                 # sell when this close to expiry (time decay accelerates)
+    stale_order_minutes: int = 60    # cancel unfilled buy orders older than this
+
+
 SETTINGS = Settings()
 RISK = RiskSettings()
+EXITS = ExitSettings()
