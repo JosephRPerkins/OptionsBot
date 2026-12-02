@@ -60,6 +60,22 @@ Every run records everything it reads and decides to one SQLite file (`data/opti
 
 Dry runs are logged too (`submitted = 0`), so you can see what the bot would have done before turning on `--submit`. `python -m optionsbot export` writes each table to CSV (add `--date YYYY-MM-DD` for one day).
 
+## Analysis notebook
+`analysis/logbook_analysis.ipynb` reads the logbook and answers: is the bot healthy, where do candidates drop out and why, what do the contracts look like, would different filter settings find more, **does the breakout signal beat just being long or short on any day**, what did it buy versus ignore, and how did the trades turn out. Every section copes with an empty logbook.
+
+```bash
+pip install -r requirements-analysis.txt
+jupyter lab analysis/logbook_analysis.ipynb
+```
+
+To preview it on fake data before any real runs exist (the generator refuses to overwrite an existing file, so fake data never mixes with real data):
+```bash
+python -m tests.synthetic_logbook data/demo.db
+OPTIONSBOT_DB=data/demo.db jupyter lab analysis/logbook_analysis.ipynb
+```
+
+The signal check judges the **stock's** direction after each breakout, not option profit, because premium, implied volatility and time decay are not in the logged history. Treat small samples as hypotheses.
+
 ## Tests
 ```bash
 pip install pytest
@@ -74,6 +90,6 @@ python -m pytest tests -q
 ## Roadmap
 - Signal-based exits (e.g. close a call if the underlying loses its breakout)
 - Scheduling `trade` and `manage` as background jobs with Telegram alerts
-- Analysis notebook over the logbook (does the signal beat the premium paid?)
+- Record later prices of selected and ignored contracts, so option profit (not just stock direction) can be analysed
 - Forward outcomes: log what each ignored and bought contract was worth N days later
 - Backtesting the underlying signal
