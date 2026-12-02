@@ -1,0 +1,5 @@
+# Extra packages for analysis/logbook_analysis.ipynb (not needed to run the bot)
+pandas
+numpy
+matplotlib
+jupyterlab
