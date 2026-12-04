@@ -13,9 +13,10 @@ import numpy as np
 import pandas as pd
 
 from .config import Settings
-from .logbook import DEFAULT_DB, TABLES
+from .logbook import DEFAULT_DB, SCHEMA, TABLES
 
 HORIZONS = (5, 10, 20)
+FOLLOWUP_HORIZONS = (1, 3, 7, 14, 21, 28)
 _OCC_SIDE = re.compile(r"^[A-Z.]{1,6}\d{6}([CP])\d{8}$")
 
 
@@ -30,7 +31,9 @@ def load_logbook(path: Optional[str] = None) -> Dict[str, pd.DataFrame]:
         )
     conn = sqlite3.connect(db)
     try:
-        tables = {name: pd.read_sql_query(f"SELECT * FROM {name}", conn) for name in TABLES}
+        existing = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        tables = {name: (pd.read_sql_query(f"SELECT * FROM {name}", conn) if name in existing
+                         else _empty_table(name)) for name in TABLES}
     finally:
         conn.close()
 
@@ -42,9 +45,21 @@ def load_logbook(path: Optional[str] = None) -> Dict[str, pd.DataFrame]:
             df["ts"] = pd.to_datetime(df["ts"], errors="coerce", utc=True)
     tables["runs"]["started_at"] = pd.to_datetime(tables["runs"]["started_at"], errors="coerce", utc=True)
     tables["underlying_bars"]["date"] = pd.to_datetime(tables["underlying_bars"]["date"])
-    tables["contract_candidates"]["expiry"] = pd.to_datetime(
-        tables["contract_candidates"]["expiry"], errors="coerce")
+    for name in ("contract_candidates", "contract_followups"):
+        tables[name]["expiry"] = pd.to_datetime(tables[name]["expiry"], errors="coerce")
+    tables["contract_followups"]["followup_date"] = pd.to_datetime(
+        tables["contract_followups"]["followup_date"], errors="coerce")
     return tables
+
+
+def _empty_table(name: str) -> pd.DataFrame:
+    """An empty frame with the right columns, for logbooks made before a table existed."""
+    mem = sqlite3.connect(":memory:")
+    try:
+        mem.executescript(SCHEMA)
+        return pd.read_sql_query(f"SELECT * FROM {name}", mem)
+    finally:
+        mem.close()
 
 
 def option_side(contract: str) -> Optional[str]:
@@ -269,3 +284,46 @@ def trade_outcomes(decisions: pd.DataFrame, positions: pd.DataFrame) -> pd.DataF
             rec.update(status="open", pnl_usd=last["unrealized_pl"], pnl_pct=last["unrealized_plpc"])
         rows.append(rec)
     return pd.DataFrame(rows, columns=cols)
+
+
+# ---- what the contracts were worth afterwards (end-of-day follow-ups) -----------------
+_AT_COLUMNS = ["contract", "symbol", "side", "role", "status", "days_since_seen", "mid_return",
+               "bid_return", "underlying_return_dir", "horizon_days"]
+
+
+def add_pick_group(f: pd.DataFrame) -> pd.DataFrame:
+    """Label each follow-up row 'picked' (the bot chose it) or 'passed' (an alternative that
+    passed the filters but wasn't chosen), so the choice can be compared with the alternatives."""
+    return f.assign(group=np.where(f["role"] == "passed", "passed (alternatives)", "picked"))
+
+
+def followup_at_horizons(f: pd.DataFrame, horizons: Sequence[int] = FOLLOWUP_HORIZONS,
+                         tolerance: int = 3) -> pd.DataFrame:
+    """For each contract and horizon, the first valid observation at least h calendar days after it
+    was first seen (and no more than tolerance days later). Contracts without one are left out."""
+    if f.empty:
+        return pd.DataFrame(columns=_AT_COLUMNS)
+    ok = f[f["status"].isin(["tracked", "expired"])]
+    parts = []
+    for h in horizons:
+        window = ok[(ok["days_since_seen"] >= h) & (ok["days_since_seen"] <= h + tolerance)]
+        parts.append(window.sort_values("days_since_seen")
+                     .drop_duplicates("contract", keep="first").assign(horizon_days=h))
+    return pd.concat(parts, ignore_index=True)
+
+
+def summarise_followup(at: pd.DataFrame, by: str = "role") -> pd.DataFrame:
+    """n, mean and median option return at the mid, hit rate, the pessimistic bid-based return and
+    the stock's directional move, per group and horizon."""
+    cols = [by, "horizon_days", "n", "mean_mid_return", "median_mid_return", "hit_rate",
+            "mean_bid_return", "mean_underlying_dir"]
+    if at.empty:
+        return pd.DataFrame(columns=cols)
+    out = (at.groupby([by, "horizon_days"])
+           .agg(n=("contract", "count"), mean_mid_return=("mid_return", "mean"),
+                median_mid_return=("mid_return", "median"),
+                hit_rate=("mid_return", lambda x: float((x.dropna() > 0).mean()) if x.notna().any() else np.nan),
+                mean_bid_return=("bid_return", "mean"),
+                mean_underlying_dir=("underlying_return_dir", "mean"))
+           .reset_index())
+    return out[cols]

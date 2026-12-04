@@ -8,6 +8,8 @@ produces. Nothing here touches Alpaca.
     python -m tests.synthetic_logbook data/demo.db      # from the repo root
     OPTIONSBOT_DB=data/demo.db jupyter lab analysis/logbook_analysis.ipynb
 """
+import contextlib
+import io
 import sqlite3
 import sys
 from datetime import date, datetime, timedelta, timezone
@@ -19,9 +21,10 @@ import pandas as pd
 from optionsbot.config import EXITS, SETTINGS
 from optionsbot.contracts import evaluate_contracts
 from optionsbot.exits import evaluate_exit
+from optionsbot.followup import run_followup
 from optionsbot.logbook import TABLES, Logbook, settings_snapshot
 from optionsbot.orders import plan_trades
-from optionsbot.risk import Exposure
+from optionsbot.risk import Exposure, underlying_of
 from optionsbot.screener import log_plans
 from optionsbot.signals import analyse_stock_detailed
 
@@ -66,6 +69,38 @@ def _fake_chain(rng, sym, side, spot, rvol, day, dte=40):
     return contracts, snaps
 
 
+def _followup_clients(bars, i, day, rng, seen):
+    """Fake Alpaca clients for the end-of-day follow-up: prices each contract with the same crude
+    model used for held positions, from the quote it had when first seen."""
+    spot_now = {s: float(bars[s]["close"].iloc[i]) for s in UNIVERSE}
+    stock_df = pd.concat({s: bars[s].iloc[: i + 1].tz_localize("UTC") for s in UNIVERSE},
+                         names=["symbol", "timestamp"])
+
+    def snapshots(req):
+        out = {}
+        for sym in req.symbol_or_symbols:
+            s = seen.get(sym)
+            if s is None:
+                continue
+            ret = (1 if s["side"] == "call" else -1) * (spot_now[underlying_of(sym)] / s["spot"] - 1)
+            held = (day - s["day"]).days
+            spot_s = spot_now[underlying_of(sym)]
+            intrinsic = max(spot_s - s["strike"], 0.0) if s["side"] == "call" else max(s["strike"] - spot_s, 0.0)
+            model = max(0.05, s["mid"] * (1 + 10 * ret) - s["mid"] * 0.012 * held)
+            price = max(model, intrinsic) * float(rng.uniform(0.97, 1.03))   # never below intrinsic value
+            out[sym] = NS(
+                latest_quote=NS(bid_price=round(price * 0.97, 2), ask_price=round(price * 1.03, 2),
+                                bid_size=int(rng.integers(1, 40)), ask_size=int(rng.integers(1, 40))),
+                latest_trade=NS(price=round(price, 2), size=int(rng.integers(1, 10))),
+                implied_volatility=float(rng.uniform(0.2, 0.6)),
+                greeks=NS(delta=0.5, gamma=0.04, theta=-0.05, vega=0.1, rho=0.01))
+        return out
+
+    return NS(trading=NS(get_calendar=lambda req: [NS(date=req.start)]),
+              stock=NS(get_stock_bars=lambda req: NS(df=stock_df)),
+              option=NS(get_option_snapshots=snapshots))
+
+
 def _stamp(path: str, run_id: str, when: datetime) -> None:
     """Move a run (and everything logged under it) to a simulated time."""
     iso = when.isoformat(timespec="seconds")
@@ -93,7 +128,7 @@ def build(path: str, days: int = 60, seed: int = 7) -> str:
     bars = {s: _make_bars(rng, end) for s in UNIVERSE}
     sim_idx = list(range(TOTAL_BARS - days, TOTAL_BARS))
 
-    positions, unfilled = {}, []
+    positions, unfilled, seen = {}, [], {}
 
     for i in sim_idx:
         day = bars[UNIVERSE[0]].index[i].date()
@@ -153,6 +188,9 @@ def build(path: str, days: int = 60, seed: int = 7) -> str:
                                       signal.realised_vol, SETTINGS, day)
             for r in rows:
                 log.contract(r)
+                if r["status"] != "rejected":
+                    seen.setdefault(r["contract"], {"mid": r["mid"], "spot": signal.price,
+                                                    "side": signal.side, "day": day, "strike": r["strike"]})
             sel = [r for r in rows if r["status"] == "selected"]
             if sel:
                 rec["contract_result"] = f"selected {sel[0]['contract']} of {len(rows)} contracts"
@@ -186,6 +224,14 @@ def build(path: str, days: int = 60, seed: int = 7) -> str:
         log.finish("ok")
         log.conn.close()
         _stamp(path, log.run_id, datetime(day.year, day.month, day.day, 15, 0, tzinfo=timezone.utc))
+
+        # ---- end-of-day follow-up (the real code, fake market data) ------------------
+        log = Logbook(command="followup", submit=False, paper=True, settings=settings_snapshot(), path=path)
+        with contextlib.redirect_stdout(io.StringIO()):
+            run_followup(_followup_clients(bars, i, day, rng, seen), log, today=day)
+        log.finish("ok")
+        log.conn.close()
+        _stamp(path, log.run_id, datetime(day.year, day.month, day.day, 21, 20, tzinfo=timezone.utc))
 
     # one failed run, so run-health charts have something to show
     bad = Logbook(command="trade", submit=False, paper=True, settings=settings_snapshot(), path=path)

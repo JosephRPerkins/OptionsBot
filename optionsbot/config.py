@@ -71,6 +71,15 @@ class ExitSettings:
     stale_order_minutes: int = 60    # cancel unfilled buy orders older than this
 
 
+@dataclass(frozen=True)
+class FollowupSettings:
+    """End-of-day follow-up: record what each contract the bot looked at is worth now."""
+    include_passed: bool = True   # also follow contracts that passed the filters but weren't selected
+    max_track_days: int = 75      # stop following a contract this many days after first seen
+    snapshot_batch: int = 100     # option symbols per market-data request
+
+
 SETTINGS = Settings()
 RISK = RiskSettings()
 EXITS = ExitSettings()
+FOLLOWUP = FollowupSettings()

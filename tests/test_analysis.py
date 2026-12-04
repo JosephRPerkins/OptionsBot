@@ -6,7 +6,7 @@ import pandas as pd
 import pytest
 
 from optionsbot.analysis import (
-    baseline_forward, contract_passes, decision_forward, forward_returns, funnel,
+    add_pick_group, baseline_forward, followup_at_horizons, summarise_followup, contract_passes, decision_forward, forward_returns, funnel,
     load_logbook, option_side, reasons_table, reject_categories, signal_history,
     summarise_forward, threshold_sweep, trade_outcomes,
 )
@@ -185,3 +185,57 @@ def test_decision_forward_has_buy_and_ignore(tables):
     assert "dir_5d" in f.columns and f["dir_5d"].notna().any()
     s = summarise_forward(f, (5,), by="action")
     assert set(s["action"]) == {"BUY", "IGNORE"}
+
+
+# ---- end-of-day follow-ups ----------------------------------------------------------
+def test_followup_rows_are_well_formed(tables):
+    f = tables["contract_followups"]
+    assert len(f) > 100 and set(f["status"]) <= {"tracked", "expired", "no_quote"}
+    assert set(f["role"]) <= {"bought", "would_buy", "ignored", "selected", "passed"}
+    assert not f.duplicated(["contract", "followup_date"]).any()           # one row per contract per day
+    expired = f[f["status"] == "expired"]
+    assert len(expired) > 0 and not expired.duplicated("contract").any()   # settled exactly once
+    for r in expired.itertuples():                                         # nothing after settlement
+        later = f[(f["contract"] == r.contract) & (f["followup_date"] > r.followup_date)]
+        assert later.empty
+    calls = expired[expired["side"] == "call"]
+    assert np.allclose(calls["settle_value"], (calls["spot"] - calls["strike"]).clip(lower=0), atol=1e-3)
+    puts = expired[expired["side"] == "put"]
+    assert np.allclose(puts["settle_value"], (puts["strike"] - puts["spot"]).clip(lower=0), atol=1e-3)
+
+
+def test_followup_at_horizons_picks_one_observation_per_contract(tables):
+    f = tables["contract_followups"]
+    at = followup_at_horizons(f, horizons=(1, 7, 14), tolerance=3)
+    assert set(at["horizon_days"]) == {1, 7, 14}
+    assert not at.duplicated(["contract", "horizon_days"]).any()
+    assert ((at["days_since_seen"] >= at["horizon_days"]) & (at["days_since_seen"] <= at["horizon_days"] + 3)).all()
+    assert at["status"].isin(["tracked", "expired"]).all()
+
+
+def test_summarise_followup_counts_and_groups(tables):
+    f = add_pick_group(tables["contract_followups"])
+    assert set(f["group"]) == {"picked", "passed (alternatives)"}
+    at = followup_at_horizons(f, horizons=(7,))
+    for by in ("role", "group"):
+        s = summarise_followup(at, by=by)
+        assert s["n"].sum() == len(at) and s["hit_rate"].between(0, 1).all()
+    mean_all = at["mid_return"].mean()
+    s = summarise_followup(at, by="group")
+    assert (s["mean_mid_return"] * s["n"]).sum() / s["n"].sum() == pytest.approx(mean_all)
+
+
+def test_followup_helpers_cope_with_no_data():
+    empty = pd.DataFrame()
+    assert followup_at_horizons(empty).empty and summarise_followup(empty).empty
+
+
+def test_old_logbook_without_followup_table_still_loads_and_exports(tmp_path):
+    from optionsbot.logbook import export_csv
+    from optionsbot.logbook import Logbook as LB
+    log = LB(command="scan", path=str(tmp_path / "old.db"))
+    log.finish("ok"); log.conn.execute("DROP TABLE contract_followups"); log.conn.commit(); log.conn.close()
+    t = load_logbook(str(tmp_path / "old.db"))
+    assert t["contract_followups"].empty and "role" in t["contract_followups"].columns
+    out = export_csv(out_dir=str(tmp_path / "x"), path=str(tmp_path / "old.db"))
+    assert (out / "contract_followups.csv").exists()
