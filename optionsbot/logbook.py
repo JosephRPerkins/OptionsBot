@@ -15,6 +15,8 @@ Tables
                          whether an order was actually sent
     position_snapshots   option positions held, marked to the bid/ask
     order_snapshots      open orders at the time of the run
+    contract_followups   end-of-day re-pricing of every contract the bot looked at, from
+                         first sighting until expiry (what it was WORTH afterwards)
 
 A logging failure prints a warning and never stops a trading run.
 """
@@ -79,11 +81,24 @@ CREATE TABLE IF NOT EXISTS order_snapshots (
     contract TEXT, side TEXT, qty REAL, filled_qty REAL, limit_price REAL,
     order_status TEXT, submitted_at TEXT, raw_json TEXT
 );
+CREATE TABLE IF NOT EXISTS contract_followups (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, ts TEXT, followup_date TEXT,
+    contract TEXT, symbol TEXT, side TEXT, role TEXT, status TEXT,
+    first_seen_run_id TEXT, first_seen_ts TEXT, days_since_seen INTEGER, dte INTEGER,
+    strike REAL, expiry TEXT,
+    entry_spot REAL, entry_bid REAL, entry_ask REAL, entry_mid REAL, entry_iv REAL,
+    entry_delta REAL,
+    spot REAL, bid REAL, ask REAL, mid REAL, bid_size REAL, ask_size REAL,
+    last_trade_price REAL, last_trade_size REAL, iv REAL, delta REAL, gamma REAL,
+    theta REAL, vega REAL, rho REAL, settle_value REAL,
+    mid_return REAL, bid_return REAL, underlying_return_dir REAL, raw_json TEXT
+);
 """
 
 TABLES = [
     "runs", "account_snapshots", "underlying_bars", "underlying_scans",
     "contract_candidates", "decisions", "position_snapshots", "order_snapshots",
+    "contract_followups",
 ]
 
 
@@ -253,6 +268,9 @@ class Logbook:
                 "submitted_at": getattr(o, "submitted_at", None), "raw_json": raw_json(o),
             })
 
+    def followup(self, row: dict) -> None:
+        self._safe_insert("contract_followups", row)
+
     # ---- what was done ----------------------------------------------------------
     def decision(self, action: str, reason: str, symbol: Optional[str] = None,
                  contract: Optional[str] = None, qty=None, limit_price=None,
@@ -291,6 +309,7 @@ def export_csv(out_dir: Optional[str] = None, on_date: Optional[str] = None,
     out.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(db)
     try:
+        conn.executescript(SCHEMA)  # logbooks made before a table existed still export
         for table in TABLES:
             sql, params = f"SELECT * FROM {table}", ()
             if on_date and table == "runs":

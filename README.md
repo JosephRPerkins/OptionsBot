@@ -21,6 +21,7 @@ python -m optionsbot trade            # scan + risk check, prints planned orders
 python -m optionsbot trade --submit   # also places approved orders on the PAPER account
 python -m optionsbot manage           # show stale orders and exits (dry run)
 python -m optionsbot manage --submit  # cancel/sell on the PAPER account
+python -m optionsbot followup         # end of day: re-price every contract looked at (read-only)
 python -m optionsbot export           # dump the logbook to CSV files for analysis
 ```
 
@@ -57,11 +58,29 @@ Every run records everything it reads and decides to one SQLite file (`data/opti
 | `decisions` | every `BUY`, `IGNORE`, `SELL`, `KEEP`, `CANCEL` and `SKIP`, with reason, quantity, price, premium, whether an order was really sent, and the order id |
 | `position_snapshots` | option positions held, marked to the bid/ask, with days to expiry |
 | `order_snapshots` | open orders at the time of the run |
+| `contract_followups` | one row per contract per day after it was first selected: bid/ask, IV, greeks, the stock price, return since first seen (at the mid, and buy-ask/sell-bid), and the settlement value when it expires |
 
 Dry runs are logged too (`submitted = 0`), so you can see what the bot would have done before turning on `--submit`. `python -m optionsbot export` writes each table to CSV (add `--date YYYY-MM-DD` for one day).
 
+## End-of-day follow-up
+`python -m optionsbot followup` records what every contract the bot looked at is worth now, so you can later tell whether the *option* made money, not just whether the stock moved. It is **read-only**: it only reads market data and never places or cancels an order.
+
+- **What is followed:** every contract the screener selected, plus (by default) those that passed the filters but weren't selected, from the day it was first selected until it expires. Each carries a role: `bought`, `would_buy` (approved in a dry run), `ignored` (the risk rules said no), `selected`, or `passed` (an alternative that wasn't chosen).
+- **What is recorded daily:** bid, ask, mid, last trade, implied volatility and greeks, the stock's price, and the return since first seen, both at the mid and in the pessimistic buy-at-ask / sell-at-bid case.
+- **At expiry:** the settlement value (intrinsic value at that day's close) is recorded once, then the contract is dropped.
+- **Safe to repeat:** a contract that already has a row for today is skipped, so running it twice does no harm. It skips weekends and market holidays on its own (use `--force` to override).
+- **If a day is missed:** nothing is lost except that day's snapshot. The analysis picks the first observation near each horizon.
+- **If the quote request fails:** nothing misleading is written for those contracts; they are picked up on the next run.
+
+Schedule it for shortly after the US close (16:00 New York time), so the day's price bars are final. With cron on a machine that supports `CRON_TZ`:
+```cron
+CRON_TZ=America/New_York
+20 16 * * 1-5  cd /path/to/OptionsBot && set -a && . ./.env && set +a && python -m optionsbot followup >> logs/followup.log 2>&1
+```
+`logs/` is git-ignored. Without `CRON_TZ`, use 21:20 UTC in winter and 20:20 UTC in summer. The keys come from your local `.env`, which is never committed.
+
 ## Analysis notebook
-`analysis/logbook_analysis.ipynb` reads the logbook and answers: is the bot healthy, where do candidates drop out and why, what do the contracts look like, would different filter settings find more, **does the breakout signal beat just being long or short on any day**, what did it buy versus ignore, and how did the trades turn out. Every section copes with an empty logbook.
+`analysis/logbook_analysis.ipynb` reads the logbook and answers: is the bot healthy, where do candidates drop out and why, what do the contracts look like, would different filter settings find more, **does the breakout signal beat just being long or short on any day**, what did it buy versus ignore, **did the options it picked make more than the alternatives it passed over**, and how did the trades turn out. Every section copes with an empty logbook.
 
 ```bash
 pip install -r requirements-analysis.txt
@@ -74,7 +93,7 @@ python -m tests.synthetic_logbook data/demo.db
 OPTIONSBOT_DB=data/demo.db jupyter lab analysis/logbook_analysis.ipynb
 ```
 
-The signal check judges the **stock's** direction after each breakout, not option profit, because premium, implied volatility and time decay are not in the logged history. Treat small samples as hypotheses.
+The signal check judges the **stock's** direction after each breakout. Option profit comes from the follow-up section, which needs the daily `followup` job to have been running. Treat small samples as hypotheses.
 
 ## Tests
 ```bash
@@ -90,6 +109,5 @@ python -m pytest tests -q
 ## Roadmap
 - Signal-based exits (e.g. close a call if the underlying loses its breakout)
 - Scheduling `trade` and `manage` as background jobs with Telegram alerts
-- Record later prices of selected and ignored contracts, so option profit (not just stock direction) can be analysed
 - Forward outcomes: log what each ignored and bought contract was worth N days later
 - Backtesting the underlying signal

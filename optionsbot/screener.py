@@ -5,6 +5,7 @@
     python -m optionsbot trade --submit   # also sends approved orders to the PAPER account
     python -m optionsbot manage           # show stale orders and exits (dry run)
     python -m optionsbot manage --submit  # cancel/sell on the PAPER account
+    python -m optionsbot followup         # end of day: re-price every contract looked at (read-only)
     python -m optionsbot export [--date YYYY-MM-DD]   # dump the logbook to CSV files
 
 Every run writes everything it reads and decides to the SQLite logbook (see logbook.py).
@@ -16,6 +17,7 @@ import pandas as pd
 from .config import SETTINGS, Credentials
 from .contracts import pick_contract
 from .data import Clients, get_daily_bars
+from .followup import run_followup
 from .logbook import Logbook, export_csv, settings_snapshot
 from .manage import manage
 from .orders import load_exposure, plan_trades, require_paper, submit
@@ -109,6 +111,10 @@ def main() -> None:
         "manage", help="cancel stale buy orders and sell positions that hit exit rules")
     manage_cmd.add_argument("--submit", action="store_true",
                             help="actually cancel/sell on the paper account (default: dry run)")
+    followup = sub.add_parser(
+        "followup", help="end of day: record what every contract the bot looked at is worth now")
+    followup.add_argument("--force", action="store_true",
+                          help="run even if the market was closed today")
     export = sub.add_parser("export", help="write the logbook to CSV files for analysis")
     export.add_argument("--date", help="only this run date, YYYY-MM-DD (default: everything)")
     export.add_argument("--out", help="output folder (default: data/exports/<date or all>)")
@@ -130,6 +136,8 @@ def main() -> None:
     try:
         if args.cmd == "manage":
             manage(clients, submit=do_submit, log=log)
+        elif args.cmd == "followup":
+            run_followup(clients, log, force=args.force)
         else:
             df = scan(clients, log)
             if df.empty:

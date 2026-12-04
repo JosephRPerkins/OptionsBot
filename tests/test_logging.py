@@ -7,7 +7,7 @@ import pandas as pd
 
 from optionsbot.config import SETTINGS
 from optionsbot.contracts import evaluate_contracts
-from optionsbot.logbook import Logbook, export_csv
+from optionsbot.logbook import TABLES, Logbook, export_csv
 from optionsbot.signals import analyse_stock_detailed
 
 TODAY = date(2024, 12, 1)
@@ -99,7 +99,7 @@ def test_logbook_roundtrip_and_export(tmp_path):
     out = export_csv(out_dir=str(tmp_path / "x"), path=db)
     names = {p.name for p in out.iterdir()}
     assert "decisions.csv" in names and "contract_candidates.csv" in names
-    assert len(names) == 8
+    assert {n[:-4] for n in names} == set(TABLES)
 
 
 def test_logging_failure_never_raises(tmp_path):
