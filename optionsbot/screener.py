@@ -17,7 +17,8 @@ import pandas as pd
 from .config import SETTINGS, Credentials
 from .contracts import pick_contract
 from .data import Clients, get_daily_bars
-from .followup import run_followup
+from .alerts import Notifier, send_daily_summary, send_error, send_run_alert, send_test
+from .followup import is_trading_day, market_today, run_followup
 from .logbook import Logbook, export_csv, settings_snapshot
 from .manage import manage
 from .orders import load_exposure, plan_trades, require_paper, submit
@@ -115,6 +116,7 @@ def main() -> None:
         "followup", help="end of day: record what every contract the bot looked at is worth now")
     followup.add_argument("--force", action="store_true",
                           help="run even if the market was closed today")
+    sub.add_parser("alert-test", help="send a test message to Telegram")
     export = sub.add_parser("export", help="write the logbook to CSV files for analysis")
     export.add_argument("--date", help="only this run date, YYYY-MM-DD (default: everything)")
     export.add_argument("--out", help="output folder (default: data/exports/<date or all>)")
@@ -124,6 +126,10 @@ def main() -> None:
         print(f"Exported to {export_csv(out_dir=args.out, on_date=args.date)}")
         return
 
+    notifier = Notifier.from_env()
+    if args.cmd == "alert-test":
+        raise SystemExit(0 if send_test(notifier) else 1)
+
     creds = Credentials.from_env()
     require_paper(creds)
     clients = Clients(creds)
@@ -132,12 +138,14 @@ def main() -> None:
     log = Logbook(command=args.cmd or "scan", submit=do_submit, paper=creds.paper,
                   settings=settings_snapshot())
     print(f"Logging to {log.path} (run {log.run_id})")
+    if not notifier.enabled and args.cmd in ("trade", "manage", "followup"):
+        print("Telegram alerts are off (set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID to turn them on).")
 
     try:
         if args.cmd == "manage":
             manage(clients, submit=do_submit, log=log)
         elif args.cmd == "followup":
-            run_followup(clients, log, force=args.force)
+            counts = run_followup(clients, log, force=args.force)
         else:
             df = scan(clients, log)
             if df.empty:
@@ -150,7 +158,15 @@ def main() -> None:
         log.finish("ok")
     except Exception as e:
         log.finish("error", f"{type(e).__name__}: {e}")
+        send_error(notifier, args.cmd or "scan", e, log.run_id, creds.paper)
         raise
+
+    if args.cmd in ("trade", "manage"):
+        send_run_alert(notifier, log.path, log.run_id, args.cmd, do_submit, creds.paper)
+    elif args.cmd == "followup":
+        day = market_today()
+        if args.force or is_trading_day(clients, day):
+            send_daily_summary(notifier, log.path, day, creds.paper, counts)
 
 
 if __name__ == "__main__":

@@ -79,7 +79,18 @@ class FollowupSettings:
     snapshot_batch: int = 100     # option symbols per market-data request
 
 
+@dataclass(frozen=True)
+class AlertSettings:
+    """What gets sent to Telegram. Alerts are one-way and only switch on when TELEGRAM_BOT_TOKEN
+    and TELEGRAM_CHAT_ID are set in the environment."""
+    notify_orders: bool = True          # buys and sells sent, orders cancelled, and any order that failed
+    notify_dry_run: bool = False        # also say what a dry run (no --submit) WOULD have done
+    notify_daily_summary: bool = True   # one message after the end-of-day follow-up
+    notify_errors: bool = True          # a run that crashed
+
+
 SETTINGS = Settings()
 RISK = RiskSettings()
 EXITS = ExitSettings()
 FOLLOWUP = FollowupSettings()
+ALERTS = AlertSettings()
