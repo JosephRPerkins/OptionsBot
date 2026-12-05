@@ -22,6 +22,7 @@ python -m optionsbot trade --submit   # also places approved orders on the PAPER
 python -m optionsbot manage           # show stale orders and exits (dry run)
 python -m optionsbot manage --submit  # cancel/sell on the PAPER account
 python -m optionsbot followup         # end of day: re-price every contract looked at (read-only)
+python -m optionsbot alert-test       # send a test message to Telegram
 python -m optionsbot export           # dump the logbook to CSV files for analysis
 ```
 
@@ -79,6 +80,31 @@ CRON_TZ=America/New_York
 ```
 `logs/` is git-ignored. Without `CRON_TZ`, use 21:20 UTC in winter and 20:20 UTC in summer. The keys come from your local `.env`, which is never committed.
 
+## Telegram alerts
+One-way and optional: the bot only sends you messages and never reads any. Without the two settings below, alerts are off and nothing else changes.
+
+**Set up (about two minutes)**
+1. In Telegram, message **@BotFather**, send `/newbot`, and follow the prompts. It gives you a **token**.
+2. Open a chat with your new bot and send it any message (e.g. "hi"). Bots can't message you first.
+3. Visit `https://api.telegram.org/bot<TOKEN>/getUpdates` in a browser and find `"chat":{"id":123456789,...}`. That number is your **chat id**.
+4. Put both in your local `.env` (never committed):
+   ```
+   TELEGRAM_BOT_TOKEN=...
+   TELEGRAM_CHAT_ID=...
+   ```
+5. `python -m optionsbot alert-test` should make your phone buzz.
+
+Treat the token like a password: anyone with it can send messages as your bot. It is never printed or logged, and is masked in any warning. If it leaks, use `/revoke` in BotFather.
+
+**What you get** (change in `AlertSettings` in `optionsbot/config.py`)
+- `trade --submit`: each order sent, with days to expiry, delta, IV and spread, plus any order that failed
+- `manage --submit`: each sell or cancel and the reason (take profit, stop loss, expiry), plus anything that couldn't be sent
+- `followup`: one daily summary (symbols scanned, orders, open positions with unrealised P&L, contracts re-priced, equity). It doubles as a "the bot ran" signal; if it doesn't arrive, check the job.
+- Any run that crashes
+- Dry runs are silent by default (`notify_dry_run = False`). Holds and skips never alert.
+
+A failed send prints a warning and never stops a run. Messages are built from the logbook, so they say what was recorded. In cron, `.env` is loaded as in the follow-up example, so alerts work there too.
+
 ## Analysis notebook
 `analysis/logbook_analysis.ipynb` reads the logbook and answers: is the bot healthy, where do candidates drop out and why, what do the contracts look like, would different filter settings find more, **does the breakout signal beat just being long or short on any day**, what did it buy versus ignore, **did the options it picked make more than the alternatives it passed over**, and how did the trades turn out. Every section copes with an empty logbook.
 
@@ -108,6 +134,6 @@ python -m pytest tests -q
 
 ## Roadmap
 - Signal-based exits (e.g. close a call if the underlying loses its breakout)
-- Scheduling `trade` and `manage` as background jobs with Telegram alerts
+- Scheduling `trade` and `manage` as background jobs
 - Forward outcomes: log what each ignored and bought contract was worth N days later
 - Backtesting the underlying signal
