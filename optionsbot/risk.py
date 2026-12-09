@@ -22,6 +22,7 @@ class Exposure:
     open_positions: int
     committed_premium: float
     underlyings: frozenset
+    equity: Optional[float] = None   # account value, used to size the limits; None = use fixed limits
 
 
 @dataclass(frozen=True)
@@ -66,8 +67,9 @@ def evaluate(
         return reject(f"already exposed to {under}")
 
     cost_per_contract = limit * CONTRACT_MULTIPLIER
-    room_total = risk.max_total_premium - exposure.committed_premium
-    budget = min(risk.max_premium_per_trade, room_total)
+    per_trade_limit, total_limit = risk.limits(exposure.equity)
+    room_total = total_limit - exposure.committed_premium
+    budget = min(per_trade_limit, room_total)
 
     qty = min(math.floor(budget / cost_per_contract), risk.max_contracts_per_trade)
     if qty < 1:
@@ -78,7 +80,7 @@ def evaluate(
     return Decision(True, qty, limit, round(qty * cost_per_contract, 2), "ok")
 
 
-def exposure_from(positions: Iterable, open_orders: Iterable) -> Exposure:
+def exposure_from(positions: Iterable, open_orders: Iterable, equity: Optional[float] = None) -> Exposure:
     """Build Exposure from Alpaca position and order objects (duck-typed).
 
     Positions need .symbol, .asset_class, .avg_entry_price, .qty.
@@ -108,4 +110,4 @@ def exposure_from(positions: Iterable, open_orders: Iterable) -> Exposure:
         premium += float(o.limit_price) * float(o.qty) * CONTRACT_MULTIPLIER
         unders.add(u)
 
-    return Exposure(count, round(premium, 2), frozenset(unders))
+    return Exposure(count, round(premium, 2), frozenset(unders), equity)

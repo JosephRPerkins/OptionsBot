@@ -14,7 +14,7 @@ import argparse
 
 import pandas as pd
 
-from .config import SETTINGS, Credentials, Settings
+from .config import RISK, SETTINGS, Credentials, Settings
 from .contracts import pick_contract
 from .data import Clients, get_daily_bars
 from .universe import prefilter, resolve_universe
@@ -94,8 +94,13 @@ def log_plans(log: Logbook, plans, order_ids=None, submitted: bool = False) -> N
 
 
 def run_trade(clients: Clients, log: Logbook, candidates: pd.DataFrame, do_submit: bool) -> None:
-    plans = plan_trades(candidates, load_exposure(clients, log))
-    print("\nRisk check:")
+    exposure = load_exposure(clients, log)
+    per_trade, total = RISK.limits(exposure.equity)
+    basis = f"equity ${exposure.equity:,.0f}" if exposure.equity else "equity unknown, fixed limits"
+    print(f"\nLimits ({basis}): ${per_trade:,.0f} per trade, ${total:,.0f} total premium, "
+          f"${exposure.committed_premium:,.0f} already committed")
+    plans = plan_trades(candidates, exposure)
+    print("Risk check:")
     for p in plans:
         d = p["decision"]
         if d.approved:
@@ -152,6 +157,10 @@ def main() -> None:
         if args.cmd == "manage":
             manage(clients, submit=do_submit, log=log)
         elif args.cmd == "followup":
+            try:   # end-of-day account snapshot, so the daily summary shows closing equity and cash
+                log.account(clients.trading.get_account())
+            except Exception as e:
+                print(f"WARNING: could not read the account: {type(e).__name__}: {e}")
             counts = run_followup(clients, log, force=args.force)
         else:
             df = scan(clients, log)
