@@ -105,6 +105,7 @@ class ExitSettings:
 class FollowupSettings:
     """End-of-day follow-up: record what each contract the bot looked at is worth now."""
     include_passed: bool = True   # also follow contracts that passed the filters but weren't selected
+    include_samples: bool = True  # also follow the research option samples (see ResearchSettings)
     max_track_days: int = 75      # stop following a contract this many days after first seen
     snapshot_batch: int = 100     # option symbols per market-data request
 
@@ -119,8 +120,32 @@ class AlertSettings:
     notify_errors: bool = True          # a run that crashed
 
 
+@dataclass(frozen=True)
+class ResearchSettings:
+    """End-of-day data collection for later analysis. Read-only: none of it places orders or
+    changes what the bot trades. Runs as part of `followup`, or on its own with `collect`."""
+    enabled: bool = True
+    backfill_days: int = 400          # history fetched the first time a stock is seen
+    lookback_days: int = 450          # calendar days of stored history used for the indicators
+    # Always collected, for market context (trend and a volatility proxy)
+    context_symbols: tuple = ("SPY", "QQQ", "IWM", "DIA", "VIXY")
+    # Price bands used to group stocks in the analysis
+    price_bands: tuple = (5.0, 10.0, 25.0, 50.0, 100.0)
+    # Option sampling: for stocks with a shadow breakout (any price), log the near-the-money
+    # option chain so we learn what a small account could actually have bought, and follow it
+    sample_options: bool = True
+    max_option_samples: int = 150     # per day, highest relative volume first
+    sample_strike_band: float = 0.15  # wider than trading's 3%, so cheap stocks have strikes
+    # Fills and account activity
+    orders_lookback_days: int = 14    # re-read orders from this far back each day (catches late fills)
+    # Earnings dates (only if FINNHUB_API_KEY is set)
+    earnings_days_back: int = 7
+    earnings_days_ahead: int = 60
+
+
 SETTINGS = Settings()
 RISK = RiskSettings()
 EXITS = ExitSettings()
 FOLLOWUP = FollowupSettings()
 ALERTS = AlertSettings()
+RESEARCH = ResearchSettings()

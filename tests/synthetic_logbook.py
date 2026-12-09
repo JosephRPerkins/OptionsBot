@@ -21,6 +21,8 @@ import pandas as pd
 from optionsbot.config import EXITS, SETTINGS
 from optionsbot.contracts import evaluate_contracts
 from optionsbot.exits import evaluate_exit
+from optionsbot import research
+from optionsbot.fills import sync_fills
 from optionsbot.followup import run_followup
 from optionsbot.logbook import TABLES, Logbook, settings_snapshot
 from optionsbot.orders import plan_trades
@@ -30,18 +32,25 @@ from optionsbot.signals import analyse_stock_detailed
 
 UNIVERSE = ("AAPL", "MSFT", "NVDA", "AMZN", "META", "TSLA", "AMD", "SPY")
 TOTAL_BARS = 330
+# Extra stocks seen only by the research collection: every price band, some thinly traded
+EXTRA = tuple(f"R{a}{b}" for a in "ABC" for b in "ABCDEFGHIJKL")
+EXTRA_PRICES = (2, 4, 7, 9, 15, 20, 35, 45, 70, 90, 150, 250) * 3
+CONTEXT = ("QQQ", "IWM", "VIXY")
+ALL = UNIVERSE + EXTRA + CONTEXT
 
 
-def _make_bars(rng, end: pd.Timestamp) -> pd.DataFrame:
+def _make_bars(rng, end: pd.Timestamp, start_price=None, volume=(3e6, 8e6), vol=0.015) -> pd.DataFrame:
     """Random walk with drift that changes every ~60 days, so real trends and breakouts occur."""
     n = TOTAL_BARS
     drift = np.repeat(rng.normal(0.0008, 0.004, n // 60 + 1), 60)[:n]
-    rets = rng.normal(drift, 0.015)
-    close = rng.uniform(60, 400) * np.exp(np.cumsum(rets))
+    rets = rng.normal(drift, vol)
+    close = (start_price or rng.uniform(60, 400)) * np.exp(np.cumsum(rets))
+    gaps = rng.normal(0, vol / 2, n)
     idx = pd.bdate_range(end=end, periods=n)
     return pd.DataFrame({
-        "open": close, "high": close * 1.005, "low": close * 0.995, "close": close,
-        "volume": rng.uniform(3e6, 8e6, n), "vwap": close, "trade_count": 1000.0,
+        "open": close * (1 + gaps), "high": close * (1.005 + np.abs(gaps)), "low": close * (0.995 - np.abs(gaps)),
+        "close": close, "volume": rng.uniform(*volume, n) * rng.lognormal(0, 0.4, n), "vwap": close,
+        "trade_count": 1000.0,
     }, index=idx)
 
 
@@ -53,7 +62,7 @@ def _fake_chain(rng, sym, side, spot, rvol, day, dte=40):
     expiry = day + timedelta(days=dte)
     contracts, snaps = [], {}
     for k in np.linspace(0.98, 1.03, 6):
-        strike = round(spot * k, 0)
+        strike = round(spot * k, 0 if spot >= 25 else 1)
         symbol = _occ(sym, expiry, side, strike)
         iv = float(rvol * rng.uniform(0.8, 1.6))
         mid = max(0.3, spot * iv * np.sqrt(dte / 365) * 0.18 * (1 - abs(k - 1)))
@@ -72,8 +81,8 @@ def _fake_chain(rng, sym, side, spot, rvol, day, dte=40):
 def _followup_clients(bars, i, day, rng, seen):
     """Fake Alpaca clients for the end-of-day follow-up: prices each contract with the same crude
     model used for held positions, from the quote it had when first seen."""
-    spot_now = {s: float(bars[s]["close"].iloc[i]) for s in UNIVERSE}
-    stock_df = pd.concat({s: bars[s].iloc[: i + 1].tz_localize("UTC") for s in UNIVERSE},
+    spot_now = {s: float(bars[s]["close"].iloc[i]) for s in bars}
+    stock_df = pd.concat({s: bars[s].iloc[: i + 1].tz_localize("America/New_York").tz_convert("UTC") for s in bars},
                          names=["symbol", "timestamp"])
 
     def snapshots(req):
@@ -96,9 +105,54 @@ def _followup_clients(bars, i, day, rng, seen):
                 greeks=NS(delta=0.5, gamma=0.04, theta=-0.05, vega=0.1, rho=0.01))
         return out
 
-    return NS(trading=NS(get_calendar=lambda req: [NS(date=req.start)]),
-              stock=NS(get_stock_bars=lambda req: NS(df=stock_df)),
-              option=NS(get_option_snapshot=snapshots))
+    def stock_bars(req):
+        """Bars for the requested symbols, as many days back from the SIMULATED day as the request
+        asks back from the real today (so the research collector's incremental logic works)."""
+        back = (date.today() - pd.Timestamp(req.start).date()).days
+        lo = pd.Timestamp(day - timedelta(days=back)).tz_localize("America/New_York")
+        want = [x for x in req.symbol_or_symbols if x in bars]
+        df = stock_df[stock_df.index.get_level_values(0).isin(want)]
+        return NS(df=df[df.index.get_level_values(1) >= lo])
+
+    chains = {}
+
+    def option_contracts(req):
+        sym = req.underlying_symbols[0]
+        side = "call" if "call" in str(req.type).lower() else "put"
+        spot = spot_now[sym]
+        rvol = float(np.log(bars[sym]["close"].iloc[i - 20:i + 1]).diff().std() * np.sqrt(252))
+        contracts, snaps_ = _fake_chain(rng, sym, side, spot, rvol, day)
+        chains.update(snaps_)
+        for c in contracts:
+            seen.setdefault(c.symbol, {"mid": (snaps_[c.symbol].latest_quote.bid_price
+                                               + snaps_[c.symbol].latest_quote.ask_price) / 2,
+                                       "spot": spot, "side": side, "day": day, "strike": float(c.strike_price)})
+        return NS(option_contracts=contracts)
+
+    def snapshot(req):
+        fresh = {x: chains[x] for x in req.symbol_or_symbols if x in chains}
+        rest = [x for x in req.symbol_or_symbols if x not in chains]
+        return {**fresh, **(snapshots(NS(symbol_or_symbols=rest)) if rest else {})}
+
+    return NS(trading=NS(get_calendar=lambda req: [NS(date=req.start)],
+                         get_option_contracts=option_contracts,
+                         get_orders=lambda req: list(SIM_ORDERS), get=lambda path, params: []),
+              stock=NS(get_stock_bars=stock_bars),
+              option=NS(get_option_snapshot=snapshot))
+
+
+SIM_ORDERS = []
+
+
+def _order(oid, contract, side, qty, limit, fill, when):
+    t = datetime(when.year, when.month, when.day, 15, 0, tzinfo=timezone.utc)
+    return NS(id=oid, client_order_id=oid, symbol=contract, asset_class="us_option", side=side,
+              order_type="limit", type="limit", time_in_force="day", qty=str(qty),
+              filled_qty=str(qty if fill is not None else 0), limit_price=str(limit),
+              filled_avg_price=None if fill is None else str(fill),
+              status="filled" if fill is not None else "canceled", created_at=t, submitted_at=t,
+              filled_at=t if fill is not None else None, canceled_at=None if fill is not None else t,
+              expired_at=None, failed_at=None, updated_at=t, position_intent=None)
 
 
 def _stamp(path: str, run_id: str, when: datetime) -> None:
@@ -126,6 +180,14 @@ def build(path: str, days: int = 60, seed: int = 7) -> str:
     rng = np.random.default_rng(seed)
     end = pd.Timestamp(date.today()).normalize()
     bars = {s: _make_bars(rng, end) for s in UNIVERSE}
+    for k, sym in enumerate(EXTRA):
+        thin = k % 5 == 4
+        bars[sym] = _make_bars(rng, end, EXTRA_PRICES[k], volume=(2e4, 8e4) if thin else (2e6, 3e7),
+                               vol=0.03 if EXTRA_PRICES[k] < 10 else 0.02)
+    bars["QQQ"] = _make_bars(rng, end, 450, (2e7, 4e7), 0.01)
+    bars["IWM"] = _make_bars(rng, end, 200, (1e7, 3e7), 0.012)
+    bars["VIXY"] = _make_bars(rng, end, 15, (2e6, 6e6), 0.04)
+    SIM_ORDERS.clear()
     sim_idx = list(range(TOTAL_BARS - days, TOTAL_BARS))
 
     positions, unfilled, seen = {}, [], {}
@@ -162,6 +224,8 @@ def build(path: str, days: int = 60, seed: int = 7) -> str:
             if d.sell:
                 log.decision("SELL", d.reason, symbol=p["symbol"], contract=contract, qty=p["qty"],
                              limit_price=d.limit_price, submitted=True, order_id=f"sell-{contract}-{day}")
+                SIM_ORDERS.append(_order(f"sell-{contract}-{day}", contract, "sell", p["qty"], d.limit_price,
+                                         round(d.limit_price * float(rng.uniform(0.98, 1.0)), 2), day))
                 del positions[contract]
             else:
                 log.decision("KEEP", d.reason, symbol=p["symbol"], contract=contract, qty=p["qty"])
@@ -213,7 +277,10 @@ def build(path: str, days: int = 60, seed: int = 7) -> str:
                     continue
                 order_ids[p["contract"]] = f"buy-{p['contract']}-{day}"
                 row = next(c for c in candidates if c["contract"] == p["contract"])
-                if rng.random() < 0.85:
+                filled = rng.random() < 0.85
+                SIM_ORDERS.append(_order(order_ids[p["contract"]], p["contract"], "buy", d.qty, d.limit_price,
+                                         round(d.limit_price * float(rng.uniform(0.99, 1.0)), 2) if filled else None, day))
+                if filled:
                     positions[p["contract"]] = {
                         "symbol": p["symbol"], "qty": d.qty, "entry": d.limit_price, "opened": day,
                         "spot": spot_now[p["symbol"]], "dir": 1 if row["side"] == "call" else -1}
@@ -227,8 +294,15 @@ def build(path: str, days: int = 60, seed: int = 7) -> str:
 
         # ---- end-of-day follow-up (the real code, fake market data) ------------------
         log = Logbook(command="followup", submit=False, paper=True, settings=settings_snapshot(), path=path)
+        clients = _followup_clients(bars, i, day, rng, seen)
         with contextlib.redirect_stdout(io.StringIO()):
-            run_followup(_followup_clients(bars, i, day, rng, seen), log, today=day)
+            symbols = list(UNIVERSE + EXTRA)
+            research.collect_prices(clients, log, symbols + list(CONTEXT), day)
+            shadow, ctx = research.shadow_scan(log, symbols, day)
+            research.market_context(log, shadow, ctx)
+            research.sample_options(clients, log, shadow, day, pause=0)
+            sync_fills(clients, log, day)
+            run_followup(clients, log, today=day)
         log.finish("ok")
         log.conn.close()
         _stamp(path, log.run_id, datetime(day.year, day.month, day.day, 21, 20, tzinfo=timezone.utc))

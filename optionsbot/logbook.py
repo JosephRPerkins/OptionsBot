@@ -18,6 +18,16 @@ Tables
     contract_followups   end-of-day re-pricing of every contract the bot looked at, from
                          first sighting until expiry (what it was WORTH afterwards)
 
+Research tables (filled by the end-of-day collection; see optionsbot/research.py)
+    shadow_signals       one row per optionable stock per day: indicators and the breakout
+                         signal computed for EVERY stock, cheap and thin ones included, whether
+                         or not the bot could trade it
+    market_context       one row per day: SPY/QQQ/IWM/DIA/VIXY trend and market breadth
+    order_history        every order on the account, with fill price, fill time and status
+    account_activities   fills, fees, option expiries/assignments from Alpaca's activity feed
+    closed_trades        option round trips rebuilt from fills: entry, exit, P&L, slippage, fees
+    earnings             earnings dates (optional, needs a free Finnhub key)
+
 A logging failure prints a warning and never stops a trading run.
 """
 import csv
@@ -55,7 +65,8 @@ CREATE TABLE IF NOT EXISTS underlying_scans (
     avg_dollar_volume REAL, sma50 REAL, sma200 REAL, prior_high REAL, prior_low REAL,
     ret_5d REAL, ret_20d REAL, rsi14 REAL, realised_vol REAL,
     passed_liquidity INTEGER, breakout_side TEXT, signal TEXT, reject_reason TEXT,
-    contract_result TEXT
+    contract_result TEXT, rel_volume REAL, gap_pct REAL, atr_pct REAL,
+    dist_52w_high REAL, dist_52w_low REAL
 );
 CREATE TABLE IF NOT EXISTS contract_candidates (
     id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, ts TEXT, symbol TEXT,
@@ -63,7 +74,8 @@ CREATE TABLE IF NOT EXISTS contract_candidates (
     bid REAL, ask REAL, mid REAL, spread_pct REAL, bid_size REAL, ask_size REAL,
     last_trade_price REAL, last_trade_size REAL, open_interest REAL, close_price REAL,
     iv REAL, iv_rv REAL, delta REAL, gamma REAL, theta REAL, vega REAL, rho REAL,
-    status TEXT, reject_reason TEXT, raw_json TEXT
+    status TEXT, reject_reason TEXT, raw_json TEXT,
+    source TEXT, passed_filters INTEGER, next_earnings TEXT, earnings_before_expiry INTEGER
 );
 CREATE TABLE IF NOT EXISTS decisions (
     id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, ts TEXT, action TEXT,
@@ -93,13 +105,86 @@ CREATE TABLE IF NOT EXISTS contract_followups (
     theta REAL, vega REAL, rho REAL, settle_value REAL,
     mid_return REAL, bid_return REAL, underlying_return_dir REAL, raw_json TEXT
 );
+CREATE TABLE IF NOT EXISTS shadow_signals (
+    date TEXT, symbol TEXT, run_id TEXT, ts TEXT,
+    close REAL, open REAL, high REAL, low REAL, volume REAL, price_band TEXT,
+    ret_1d REAL, ret_5d REAL, ret_20d REAL, gap_pct REAL,
+    rel_volume REAL, avg_volume_20d REAL, avg_dollar_volume REAL,
+    atr14 REAL, atr_pct REAL, realised_vol REAL, rsi14 REAL,
+    sma20 REAL, sma50 REAL, sma200 REAL, prior_high REAL, prior_low REAL,
+    high_52w REAL, low_52w REAL, dist_52w_high REAL, dist_52w_low REAL,
+    range_break TEXT, breakout_side TEXT, passes_price INTEGER, passes_liquidity INTEGER,
+    would_trade INTEGER, bars INTEGER, next_earnings TEXT, days_to_earnings INTEGER,
+    option_sample TEXT,
+    PRIMARY KEY (date, symbol)
+);
+CREATE TABLE IF NOT EXISTS market_context (
+    date TEXT PRIMARY KEY, run_id TEXT, ts TEXT,
+    spy_close REAL, spy_ret_1d REAL, spy_ret_5d REAL, spy_ret_20d REAL,
+    spy_above_sma50 INTEGER, spy_above_sma200 INTEGER,
+    qqq_close REAL, qqq_ret_1d REAL, qqq_ret_5d REAL, qqq_ret_20d REAL,
+    qqq_above_sma50 INTEGER, qqq_above_sma200 INTEGER,
+    iwm_close REAL, iwm_ret_1d REAL, iwm_ret_20d REAL, iwm_above_sma50 INTEGER,
+    dia_close REAL, dia_ret_1d REAL, dia_ret_20d REAL,
+    vixy_close REAL, vixy_ret_1d REAL, vixy_ret_5d REAL,
+    stocks INTEGER, pct_above_sma50 REAL, pct_above_sma200 REAL,
+    new_20d_highs INTEGER, new_20d_lows INTEGER, call_breakouts INTEGER, put_breakouts INTEGER,
+    advancers INTEGER, decliners INTEGER, median_ret_1d REAL, median_rel_volume REAL
+);
+CREATE TABLE IF NOT EXISTS order_history (
+    order_id TEXT PRIMARY KEY, run_id TEXT, ts TEXT, client_order_id TEXT, symbol TEXT,
+    underlying TEXT, asset_class TEXT, side TEXT, order_type TEXT, time_in_force TEXT,
+    qty REAL, filled_qty REAL, limit_price REAL, filled_avg_price REAL, status TEXT,
+    created_at TEXT, submitted_at TEXT, filled_at TEXT, canceled_at TEXT, expired_at TEXT,
+    failed_at TEXT, updated_at TEXT, position_intent TEXT, raw_json TEXT
+);
+CREATE TABLE IF NOT EXISTS account_activities (
+    activity_id TEXT PRIMARY KEY, run_id TEXT, ts TEXT, activity_type TEXT, activity_date TEXT,
+    transaction_time TEXT, symbol TEXT, side TEXT, qty REAL, price REAL, net_amount REAL,
+    order_id TEXT, description TEXT, raw_json TEXT
+);
+CREATE TABLE IF NOT EXISTS closed_trades (
+    contract TEXT, underlying TEXT, side TEXT, qty REAL,
+    entry_order_id TEXT, entry_time TEXT, entry_price REAL, entry_limit REAL, entry_slippage REAL,
+    exit_order_id TEXT, exit_time TEXT, exit_price REAL, exit_limit REAL, exit_slippage REAL,
+    exit_kind TEXT, cost REAL, proceeds REAL, fees REAL, pnl REAL, pnl_pct REAL, holding_days REAL,
+    rebuilt_at TEXT
+);
+CREATE TABLE IF NOT EXISTS earnings (
+    symbol TEXT, date TEXT, hour TEXT, eps_estimate REAL, eps_actual REAL,
+    revenue_estimate REAL, revenue_actual REAL, quarter INTEGER, year INTEGER, fetched_at TEXT,
+    PRIMARY KEY (symbol, date)
+);
 """
+
+
+def ensure_schema(conn) -> None:
+    """Create any missing tables, and add columns that were introduced after a logbook was made,
+    so old logbooks keep working."""
+    conn.executescript(SCHEMA)
+    import re
+    for m in re.finditer(r"CREATE TABLE IF NOT EXISTS (\w+) \((.*?)\n\);", SCHEMA, re.S):
+        table, body = m.group(1), m.group(2)
+        have = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+        for part in re.split(r",(?![^(]*\))", body):
+            bits = part.split()
+            if len(bits) >= 2 and bits[0].upper() != "PRIMARY" and bits[0] not in have:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {bits[0]} {bits[1]}")
+    conn.commit()
 
 TABLES = [
     "runs", "account_snapshots", "underlying_bars", "underlying_scans",
     "contract_candidates", "decisions", "position_snapshots", "order_snapshots",
-    "contract_followups",
+    "contract_followups", "shadow_signals", "market_context", "order_history",
+    "account_activities", "closed_trades", "earnings",
 ]
+
+
+def pd_dates(series) -> list:
+    """Timestamps (tz-aware or not) -> 'YYYY-MM-DD' strings in New York time, where bars belong."""
+    import pandas as pd
+    t = pd.to_datetime(series, utc=True, errors="coerce")
+    return list(t.dt.tz_convert("America/New_York").dt.strftime("%Y-%m-%d"))
 
 
 def now_iso() -> str:
@@ -168,7 +253,7 @@ class Logbook:
         try:
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
             self.conn = sqlite3.connect(self.path)
-            self.conn.executescript(SCHEMA)
+            ensure_schema(self.conn)
             self._insert("runs", {
                 "run_id": self.run_id, "started_at": now_iso(),
                 "run_date": datetime.now(timezone.utc).date().isoformat(),
@@ -230,11 +315,49 @@ class Logbook:
         except Exception as e:
             self._warn(f"could not log bars for {symbol}", e)
 
+    def bars_bulk(self, bars) -> int:
+        """Store a multi-symbol bars frame (index: symbol, timestamp) in one go. Returns rows written."""
+        if self.conn is None or bars is None or len(bars) == 0:
+            return 0
+        try:
+            df = bars.reset_index()
+            ts_col = "timestamp" if "timestamp" in df.columns else df.columns[1]
+            days = pd_dates(df[ts_col])
+            rows = [(sym, d, num(o), num(h), num(l), num(c), num(v), num(w), num(t))
+                    for sym, d, o, h, l, c, v, w, t in zip(
+                        df["symbol"], days, df["open"], df["high"], df["low"], df["close"],
+                        df["volume"], df.get("vwap", [None] * len(df)), df.get("trade_count", [None] * len(df)))]
+            self.conn.executemany("INSERT OR REPLACE INTO underlying_bars VALUES (?,?,?,?,?,?,?,?,?)", rows)
+            self.conn.commit()
+            return len(rows)
+        except Exception as e:
+            self._warn("could not store bars", e)
+            return 0
+
+    def upsert(self, table: str, row: dict) -> None:
+        """Insert or replace a row keyed by the table's primary key."""
+        self._safe_insert(table, row, replace=True)
+
+    def upsert_many(self, table: str, rows: list) -> int:
+        if self.conn is None or not rows:
+            return 0
+        try:
+            stamp = {"run_id": self.run_id, "ts": now_iso()}
+            cols = [c for c in self._cols(table) if c != "id" and (c in rows[0] or c in stamp)]
+            sql = (f"INSERT OR REPLACE INTO {table} ({', '.join(cols)}) "
+                   f"VALUES ({', '.join('?' for _ in cols)})")
+            self.conn.executemany(sql, [[clean({**stamp, **r}.get(c)) for c in cols] for r in rows])
+            self.conn.commit()
+            return len(rows)
+        except Exception as e:
+            self._warn(f"could not write to {table}", e)
+            return 0
+
     def underlying_scan(self, row: dict) -> None:
         self._safe_insert("underlying_scans", row)
 
     def contract(self, row: dict) -> None:
-        self._safe_insert("contract_candidates", row)
+        self._safe_insert("contract_candidates", {"source": "trade", **row})
 
     def positions(self, positions: Iterable, quotes: Optional[dict] = None, today=None) -> None:
         from .exits import expiry_of
@@ -295,8 +418,9 @@ class Logbook:
 
 
 def settings_snapshot() -> dict:
-    from .config import EXITS, RISK, SETTINGS
-    return {"settings": asdict(SETTINGS), "risk": asdict(RISK), "exits": asdict(EXITS)}
+    from .config import EXITS, RESEARCH, RISK, SETTINGS
+    return {"settings": asdict(SETTINGS), "risk": asdict(RISK), "exits": asdict(EXITS),
+            "research": asdict(RESEARCH)}
 
 
 def export_csv(out_dir: Optional[str] = None, on_date: Optional[str] = None,
@@ -309,7 +433,7 @@ def export_csv(out_dir: Optional[str] = None, on_date: Optional[str] = None,
     out.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(db)
     try:
-        conn.executescript(SCHEMA)  # logbooks made before a table existed still export
+        ensure_schema(conn)  # logbooks made before a table existed still export
         for table in TABLES:
             sql, params = f"SELECT * FROM {table}", ()
             if on_date and table == "runs":

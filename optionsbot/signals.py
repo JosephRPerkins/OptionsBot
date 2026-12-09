@@ -64,6 +64,15 @@ def analyse_stock_detailed(df: pd.DataFrame, s: Settings) -> Tuple[Optional[Sign
         "realised_vol": realised_vol,
     })
 
+    try:   # extra volatility measures, logged for analysis only (they don't affect the signal)
+        from .research import indicators
+        last = indicators(df).iloc[-1]
+        for k in ("rel_volume", "gap_pct", "atr_pct", "dist_52w_high", "dist_52w_low"):
+            v = last[k]
+            rec[k] = None if pd.isna(v) or not np.isfinite(v) else float(v)
+    except Exception:
+        pass
+
     # Record the breakout direction whether or not liquidity passes, for later analysis
     if price > prior_high and price > sma50 > sma200:
         rec["breakout_side"] = "call"

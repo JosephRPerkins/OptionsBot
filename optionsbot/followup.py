@@ -16,6 +16,8 @@ Which contracts are followed
         ignored    it passed the filters but the risk rules turned it down
         selected   it was the contract picked for a signal, nothing more
         passed     it passed the filters but a different contract was picked
+        sampled    research only: the near-the-money contract logged for a shadow breakout
+                   (any stock, including ones the bot couldn't trade); see research.py
 
 What is recorded each day (table contract_followups)
     bid, ask, mid, last trade, implied volatility and greeks now, the stock price now, and
@@ -36,9 +38,10 @@ import numpy as np
 import pandas as pd
 
 from .config import FOLLOWUP, FollowupSettings
-from .logbook import SCHEMA, Logbook, num, raw_json
+from .logbook import SCHEMA, Logbook, ensure_schema, num, raw_json
 
-ROLE_RANK = {"bought": 0, "would_buy": 1, "ignored": 2, "selected": 3, "passed": 4}
+ROLE_RANK = {"bought": 0, "would_buy": 1, "ignored": 2, "selected": 3, "passed": 4, "sampled": 5}
+STATUS_RANK = {"selected": 0, "passed_not_selected": 1, "sample": 2}
 
 TRACK_COLUMNS = ["contract", "symbol", "side", "role", "first_seen_run_id", "first_seen_ts",
                  "seen_date", "strike", "expiry", "entry_spot", "entry_bid", "entry_ask",
@@ -63,10 +66,10 @@ def tracking_list(db_path: str, today: date, cfg: FollowupSettings = FOLLOWUP) -
     """Contracts that still need a follow-up row today, one row each, with their entry quote."""
     conn = sqlite3.connect(db_path)
     try:
-        conn.executescript(SCHEMA)
+        ensure_schema(conn)
         cands = pd.read_sql_query(
             "SELECT run_id, ts, symbol, contract, side, strike, expiry, spot, bid, ask, mid, iv, delta, status "
-            "FROM contract_candidates WHERE status IN ('selected', 'passed_not_selected')", conn)
+            "FROM contract_candidates WHERE status IN ('selected', 'passed_not_selected', 'sample')", conn)
         dec = pd.read_sql_query(
             "SELECT contract, action, submitted FROM decisions "
             "WHERE action IN ('BUY', 'IGNORE') AND contract IS NOT NULL", conn)
@@ -80,9 +83,12 @@ def tracking_list(db_path: str, today: date, cfg: FollowupSettings = FOLLOWUP) -
     cands["first_ts"] = pd.to_datetime(cands["ts"], errors="coerce", utc=True)
     cands = cands.dropna(subset=["first_ts", "contract"])
     if not cfg.include_passed:
-        cands = cands[cands["status"] == "selected"]
+        cands = cands[cands["status"] != "passed_not_selected"]
+    if not cfg.include_samples:
+        cands = cands[cands["status"] != "sample"]
 
     selected = set(cands.loc[cands["status"] == "selected", "contract"])
+    passed = set(cands.loc[cands["status"] == "passed_not_selected", "contract"])
     bought = set(dec[(dec["action"] == "BUY") & (dec["submitted"] == 1)]["contract"])
     would_buy = set(dec[(dec["action"] == "BUY") & (dec["submitted"] != 1)]["contract"])
     ignored = set(dec[dec["action"] == "IGNORE"]["contract"])
@@ -94,10 +100,12 @@ def tracking_list(db_path: str, today: date, cfg: FollowupSettings = FOLLOWUP) -
             return "would_buy"
         if c in ignored:
             return "ignored"
-        return "selected" if c in selected else "passed"
+        if c in selected:
+            return "selected"
+        return "passed" if c in passed else "sampled"
 
     # Entry quote: the first time it was selected, else the first time it merely passed
-    first = (cands.assign(_passed_only=(cands["status"] != "selected").astype(int))
+    first = (cands.assign(_passed_only=cands["status"].map(STATUS_RANK))
              .sort_values(["_passed_only", "first_ts"])
              .drop_duplicates("contract", keep="first"))
     first["expiry_d"] = pd.to_datetime(first["expiry"], errors="coerce").dt.date

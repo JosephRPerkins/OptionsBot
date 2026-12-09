@@ -24,6 +24,7 @@ python -m optionsbot trade --submit   # also places approved orders on the PAPER
 python -m optionsbot manage           # show stale orders and exits (dry run)
 python -m optionsbot manage --submit  # cancel/sell on the PAPER account
 python -m optionsbot followup         # end of day: re-price every contract looked at (read-only)
+python -m optionsbot collect          # research data only (normally runs inside followup)
 python -m optionsbot alert-test       # send a test message to Telegram
 python -m optionsbot export           # dump the logbook to CSV files for analysis
 ```
@@ -76,12 +77,29 @@ Dry runs are logged too (`submitted = 0`), so you can see what the bot would hav
 - **If a day is missed:** nothing is lost except that day's snapshot. The analysis picks the first observation near each horizon.
 - **If the quote request fails:** nothing misleading is written for those contracts; they are picked up on the next run.
 
-Schedule it for shortly after the US close (16:00 New York time), so the day's price bars are final. With cron on a machine that supports `CRON_TZ`:
+Schedule it for shortly after the US close (16:00 New York time), so the day's price bars are final. Ubuntu's standard cron ignores `CRON_TZ`, so write the times in the server's own time zone (usually UTC). 21:20 UTC is 16:20 New York in winter and 17:20 in summer, both after the close:
 ```cron
-CRON_TZ=America/New_York
-20 16 * * 1-5  cd /path/to/OptionsBot && set -a && . ./.env && set +a && python -m optionsbot followup >> logs/followup.log 2>&1
+20 21 * * 1-5  cd /path/to/OptionsBot && set -a && . ./.env && set +a && .venv/bin/python -m optionsbot followup >> logs/followup.log 2>&1
 ```
-`logs/` is git-ignored. Without `CRON_TZ`, use 21:20 UTC in winter and 20:20 UTC in summer. The keys come from your local `.env`, which is never committed.
+`trade` and `manage` must run while the market is open: 14:30-21:00 UTC in winter, 13:30-20:00 UTC once US clocks change in March. `logs/` is git-ignored. The keys come from your local `.env`, which is never committed.
+
+## Research data (end of day)
+The `followup` job also collects data for future analysis. It's read-only and never changes what the bot trades. Each step runs independently, so one failing doesn't stop the others. Run it on its own with `python -m optionsbot collect` (add `--force` on a weekend). Settings live in `ResearchSettings` in `config.py`.
+
+| What | Table | Why |
+|---|---|---|
+| Daily prices for **every** option-enabled stock (only new days are fetched; the first run backfills ~400 days) | `underlying_bars` | your own price history to test ideas against |
+| Indicators and the breakout signal for every stock, cheap and thin ones included: returns, gap, relative volume, ATR, realised vol, RSI, 20/50/200-day averages, 52-week high/low distance, price band, and whether the bot could have traded it | `shadow_signals` | do breakouts work in cheap stocks, on heavy volume, after gaps? |
+| SPY, QQQ, IWM, DIA trend, VIXY as a volatility proxy, and breadth (share of stocks above their 50/200-day, new highs/lows, advancers/decliners) | `market_context` | do results depend on the market? |
+| For up to 150 breakout stocks a day (highest relative volume first), the near-the-money option chain 30-60 days out. The nearest quoted contract is followed daily until expiry | `contract_candidates` (`source = 'sample'`), `contract_followups` (`role = 'sampled'`) | what would a small account have bought, and did it pay? |
+| Every order with fill price and time, account activity (fees, expiries, exercises), and option round trips rebuilt with P&L, fees and slippage against the limit price | `order_history`, `account_activities`, `closed_trades` | the real result, not an estimate |
+| Upcoming earnings dates (optional) | `earnings`, plus `days_to_earnings` / `earnings_before_expiry` | options lose value after earnings |
+
+The daily Telegram summary gains lines for closed trades, the research scan and the market. Sections 10 to 14 of the analysis notebook use all of this.
+
+**First run:** the price backfill for several thousand stocks takes a few minutes and adds a few hundred MB to the logbook. After that each day adds a few MB. The indicator step loads about 15 months of prices for every stock, so it needs roughly 0.5-1 GB of free memory; on a very small VM, lower `lookback_days` (it must stay above ~380 for the 200-day and 52-week measures).
+
+**Earnings (optional):** get a free API key at finnhub.io and add `FINNHUB_API_KEY=...` to your local `.env`. Without it the step is skipped. The key is never printed or logged.
 
 ## Telegram alerts
 One-way and optional: the bot only sends you messages and never reads any. Without the two settings below, alerts are off and nothing else changes.
@@ -102,7 +120,7 @@ Treat the token like a password: anyone with it can send messages as your bot. I
 **What you get** (change in `AlertSettings` in `optionsbot/config.py`)
 - `trade --submit`: each order sent, with days to expiry, delta, IV and spread, plus any order that failed
 - `manage --submit`: each sell or cancel and the reason (take profit, stop loss, expiry), plus anything that couldn't be sent
-- `followup`: one daily summary (symbols scanned, orders, open positions with unrealised P&L, contracts re-priced, and equity, cash and buying power). It doubles as a "the bot ran" signal; if it doesn't arrive, check the job.
+- `followup`: one daily summary (symbols scanned, orders, open positions with unrealised P&L, contracts re-priced, closed trades and realised P&L, the research scan and market breadth, and equity, cash and buying power). It doubles as a "the bot ran" signal; if it doesn't arrive, check the job.
 - Any run that crashes
 - Dry runs are silent by default (`notify_dry_run = False`). Holds and skips never alert.
 
@@ -138,5 +156,4 @@ python -m pytest tests -q
 ## Roadmap
 - Signal-based exits (e.g. close a call if the underlying loses its breakout)
 - Scheduling `trade` and `manage` as background jobs
-- Forward outcomes: log what each ignored and bought contract was worth N days later
 - Backtesting the underlying signal
