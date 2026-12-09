@@ -41,7 +41,9 @@ def test_per_trade_limit_binds_quantity_and_total_room_binds_too():
     # $450 a contract: 1.5% of $20k = $300 per trade, so none; of $71k and $7,050 already in, room is $50
     assert not evaluate(SYM, 4.40, 4.60, Exposure(0, 0.0, frozenset(), 20_000), 0, RISK).approved
     d = evaluate(SYM, 4.40, 4.60, Exposure(1, 7050.0, frozenset({"X"}), 71_000), 0, RISK)
-    assert not d.approved and "budget left is 50.00" in d.reason
+    assert not d.approved and "only 50.00 left under the total premium limit of 7100.00" in d.reason
+    d = evaluate(SYM, 11.40, 11.60, Exposure(0, 0.0, frozenset(), 71_000), 0, RISK)
+    assert not d.approved and "above the per-trade limit of 1065.00" in d.reason
 
 
 def test_plan_trades_keeps_equity_and_running_total():

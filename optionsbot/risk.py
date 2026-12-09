@@ -75,9 +75,11 @@ def evaluate(
     if risk.max_contracts_per_trade > 0:
         qty = min(qty, risk.max_contracts_per_trade)
     if qty < 1:
-        return reject(
-            f"one contract costs {cost_per_contract:.2f}, budget left is {max(budget, 0):.2f}"
-        )
+        if per_trade_limit <= room_total:
+            return reject(f"one contract costs {cost_per_contract:.2f}, above the per-trade limit "
+                          f"of {per_trade_limit:.2f}")
+        return reject(f"one contract costs {cost_per_contract:.2f}, only {max(room_total, 0):.2f} left "
+                      f"under the total premium limit of {total_limit:.2f}")
 
     return Decision(True, qty, limit, round(qty * cost_per_contract, 2), "ok")
 
