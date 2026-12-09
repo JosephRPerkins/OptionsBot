@@ -191,7 +191,7 @@ def test_decision_forward_has_buy_and_ignore(tables):
 def test_followup_rows_are_well_formed(tables):
     f = tables["contract_followups"]
     assert len(f) > 100 and set(f["status"]) <= {"tracked", "expired", "no_quote"}
-    assert set(f["role"]) <= {"bought", "would_buy", "ignored", "selected", "passed"}
+    assert set(f["role"]) <= {"bought", "would_buy", "ignored", "selected", "passed", "sampled"}
     assert not f.duplicated(["contract", "followup_date"]).any()           # one row per contract per day
     expired = f[f["status"] == "expired"]
     assert len(expired) > 0 and not expired.duplicated("contract").any()   # settled exactly once
@@ -239,3 +239,29 @@ def test_old_logbook_without_followup_table_still_loads_and_exports(tmp_path):
     assert t["contract_followups"].empty and "role" in t["contract_followups"].columns
     out = export_csv(out_dir=str(tmp_path / "x"), path=str(tmp_path / "old.db"))
     assert (out / "contract_followups.csv").exists()
+
+
+# ---- research analysis ---------------------------------------------------------------
+def test_shadow_forward_and_summary(tables):
+    from optionsbot.analysis import band_order, shadow_forward, summarise_shadow
+    sh, bars = tables["shadow_signals"], tables["underlying_bars"]
+    assert len(sh) > 500 and sh["price_band"].nunique() >= 5
+    fwd = shadow_forward(sh, bars)
+    sym = fwd.dropna(subset=["ret_5"]).iloc[0]
+    b = bars[bars["symbol"] == sym["symbol"]].sort_values("date").reset_index(drop=True)
+    k = b.index[b["date"] == sym["date"]][0]
+    assert sym["ret_5"] == pytest.approx(b["close"][k + 5] / b["close"][k] - 1)
+    puts = fwd[(fwd["breakout_side"] == "put") & fwd["ret_5"].notna()]
+    assert (puts["dir_ret_5"] == -puts["ret_5"]).all()
+    summ = summarise_shadow(fwd[fwd["breakout_side"].notna()])
+    assert set(summ["horizon"]) <= {1, 5, 10, 20} and (summ["n"] > 0).all()
+    assert band_order(["100+", "5-10", "0-5", "25-50"]) == ["0-5", "5-10", "25-50", "100+"]
+
+
+def test_affordability_and_closed_trades(tables):
+    from optionsbot.analysis import closed_trade_summary, sample_affordability
+    aff = sample_affordability(tables["contract_candidates"])
+    assert len(aff) >= 4 and (aff["median_cost"] > 0).all()
+    assert list(aff["price_band"].astype(str)) == sorted(aff["price_band"].astype(str), key=lambda b: float(b.split("-")[0].rstrip("+")))
+    summ = closed_trade_summary(tables["closed_trades"])
+    assert summ["closed trades"] > 0 and "win rate" in summ

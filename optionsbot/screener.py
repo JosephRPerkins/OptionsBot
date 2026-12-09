@@ -14,9 +14,10 @@ import argparse
 
 import pandas as pd
 
-from .config import RISK, SETTINGS, Credentials, Settings
+from .config import RESEARCH, RISK, SETTINGS, Credentials, Settings
 from .contracts import pick_contract
 from .data import Clients, get_daily_bars
+from .research import run_research
 from .universe import prefilter, resolve_universe
 from .alerts import Notifier, send_daily_summary, send_error, send_run_alert, send_test
 from .followup import is_trading_day, market_today, run_followup
@@ -129,6 +130,9 @@ def main() -> None:
     followup.add_argument("--force", action="store_true",
                           help="run even if the market was closed today")
     sub.add_parser("alert-test", help="send a test message to Telegram")
+    collect = sub.add_parser("collect", help="research data only: prices, shadow signals, market context, "
+                                             "earnings, option samples, fills (read-only)")
+    collect.add_argument("--force", action="store_true", help="run even if the market was closed today")
     export = sub.add_parser("export", help="write the logbook to CSV files for analysis")
     export.add_argument("--date", help="only this run date, YYYY-MM-DD (default: everything)")
     export.add_argument("--out", help="output folder (default: data/exports/<date or all>)")
@@ -156,12 +160,19 @@ def main() -> None:
     try:
         if args.cmd == "manage":
             manage(clients, submit=do_submit, log=log)
-        elif args.cmd == "followup":
+        elif args.cmd in ("followup", "collect"):
             try:   # end-of-day account snapshot, so the daily summary shows closing equity and cash
                 log.account(clients.trading.get_account())
             except Exception as e:
                 print(f"WARNING: could not read the account: {type(e).__name__}: {e}")
-            counts = run_followup(clients, log, force=args.force)
+            day = market_today()
+            open_day = args.force or is_trading_day(clients, day)
+            if args.cmd == "followup":   # first, so the follow-ups are saved even if research fails
+                counts = run_followup(clients, log, force=args.force)
+            if (args.cmd == "collect" or RESEARCH.enabled) and open_day:
+                run_research(clients, log, day)
+            elif not open_day:
+                print(f"{day} was not a trading day: no research collection. (Use --force to run anyway.)")
         else:
             df = scan(clients, log)
             if df.empty:
@@ -180,8 +191,7 @@ def main() -> None:
     if args.cmd in ("trade", "manage"):
         send_run_alert(notifier, log.path, log.run_id, args.cmd, do_submit, creds.paper)
     elif args.cmd == "followup":
-        day = market_today()
-        if args.force or is_trading_day(clients, day):
+        if open_day:
             send_daily_summary(notifier, log.path, day, creds.paper, counts)
 
 

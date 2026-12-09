@@ -280,6 +280,8 @@ def format_daily_summary(db_path: str, day: date, paper: bool = True,
         lines.append(f"⚠️ {counts.get('not_fetched', 0)} contracts could not be re-priced (will retry tomorrow) "
                      f"and {counts.get('no_quote', 0)} had no usable quote")
 
+    lines += _research_lines(db_path, d)
+
     if not acct.empty and pd.notna(acct.iloc[0]["equity"]):
         a = acct.iloc[0]
         bits = [f"Equity ${a['equity']:,.0f}"]
@@ -291,6 +293,35 @@ def format_daily_summary(db_path: str, day: date, paper: bool = True,
     if len(lines) == 2 and lines[1].startswith("Scan: none"):
         lines.append("Nothing recorded today.")
     return "\n".join(lines)
+
+
+def _research_lines(db_path: str, d: str) -> list:
+    """Closed trades, the shadow scan and market context for the day, if they were collected."""
+    out = []
+    try:
+        ct = _read(db_path, "SELECT pnl FROM closed_trades WHERE exit_kind != 'open' AND substr(exit_time, 1, 10) = ?", (d,))
+        if not ct.empty:
+            out.append(f"Closed today: {len(ct)} trade(s), realised {_money(float(ct['pnl'].fillna(0).sum()))}")
+        sh = _read(db_path, "SELECT breakout_side, close, would_trade FROM shadow_signals WHERE date = ?", (d,))
+        if not sh.empty:
+            calls, puts = int((sh["breakout_side"] == "call").sum()), int((sh["breakout_side"] == "put").sum())
+            cheap = int((sh["breakout_side"].notna() & (sh["close"] < 10)).sum())
+            samp = _read(db_path, "SELECT COUNT(*) AS n FROM contract_candidates c JOIN runs r ON r.run_id = c.run_id "
+                                  "WHERE r.run_date = ? AND c.status = 'sample'", (d,))["n"].iloc[0]
+            out.append(f"Research: {len(sh):,} stocks · {calls} call / {puts} put breakouts "
+                       f"({cheap} under $10, {int(sh['would_trade'].fillna(0).sum())} tradable) · {int(samp)} options sampled")
+        mc = _read(db_path, "SELECT spy_ret_1d, pct_above_sma50 FROM market_context WHERE date = ?", (d,))
+        if not mc.empty:
+            bits = []
+            if pd.notna(mc["spy_ret_1d"].iloc[0]):
+                bits.append(f"SPY {mc['spy_ret_1d'].iloc[0]:+.1%}")
+            if pd.notna(mc["pct_above_sma50"].iloc[0]):
+                bits.append(f"{mc['pct_above_sma50'].iloc[0]:.0%} of stocks above 50-day")
+            if bits:
+                out.append("Market: " + " · ".join(bits))
+    except Exception as e:
+        out.append(f"(research summary unavailable: {type(e).__name__})")
+    return out
 
 
 def format_error(command: str, error: str, run_id: Optional[str] = None, paper: bool = True) -> str:

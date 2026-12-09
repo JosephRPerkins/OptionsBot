@@ -13,7 +13,7 @@ import numpy as np
 import pandas as pd
 
 from .config import Settings
-from .logbook import DEFAULT_DB, SCHEMA, TABLES
+from .logbook import DEFAULT_DB, SCHEMA, TABLES, ensure_schema
 
 HORIZONS = (5, 10, 20)
 FOLLOWUP_HORIZONS = (1, 3, 7, 14, 21, 28)
@@ -56,7 +56,7 @@ def _empty_table(name: str) -> pd.DataFrame:
     """An empty frame with the right columns, for logbooks made before a table existed."""
     mem = sqlite3.connect(":memory:")
     try:
-        mem.executescript(SCHEMA)
+        ensure_schema(mem)
         return pd.read_sql_query(f"SELECT * FROM {name}", mem)
     finally:
         mem.close()
@@ -327,3 +327,91 @@ def summarise_followup(at: pd.DataFrame, by: str = "role") -> pd.DataFrame:
                 mean_underlying_dir=("underlying_return_dir", "mean"))
            .reset_index())
     return out[cols]
+
+
+# ---- research data: every stock, option affordability, context, real trades ---------------
+SHADOW_HORIZONS = (1, 5, 10, 20)
+
+
+def shadow_forward(shadow: pd.DataFrame, bars: pd.DataFrame,
+                   horizons: Sequence[int] = SHADOW_HORIZONS) -> pd.DataFrame:
+    """Each shadow row plus the stock's return h trading days later. dir_ret_h is signed by the
+    breakout side (positive = the call/put direction was right); rows without a side use the raw return."""
+    if shadow.empty or bars.empty:
+        return shadow.assign(**{f"ret_{h}": np.nan for h in horizons}, **{f"dir_ret_{h}": np.nan for h in horizons})
+    b = bars[["symbol", "date", "close"]].copy()
+    b["date"] = pd.to_datetime(b["date"])
+    b = b.sort_values(["symbol", "date"])
+    g = b.groupby("symbol")["close"]
+    for h in horizons:
+        b[f"fwd_{h}"] = g.shift(-h)
+    s = shadow.copy()
+    s["date"] = pd.to_datetime(s["date"])
+    s = s.merge(b.drop(columns="close"), on=["symbol", "date"], how="left")
+    sign = np.where(s["breakout_side"] == "put", -1.0, 1.0)
+    for h in horizons:
+        s[f"ret_{h}"] = s[f"fwd_{h}"] / s["close"] - 1
+        s[f"dir_ret_{h}"] = s[f"ret_{h}"] * sign
+    return s.drop(columns=[f"fwd_{h}" for h in horizons])
+
+
+def summarise_shadow(fwd: pd.DataFrame, by: Sequence[str] = ("price_band", "breakout_side"),
+                     horizons: Sequence[int] = SHADOW_HORIZONS) -> pd.DataFrame:
+    """n, mean and median directional return and hit rate, per group and horizon (long format)."""
+    cols = list(by) + ["horizon", "n", "mean_dir_ret", "median_dir_ret", "hit_rate"]
+    parts = []
+    for h in horizons:
+        col = f"dir_ret_{h}"
+        if col not in fwd or fwd[col].notna().sum() == 0:
+            continue
+        x = fwd.dropna(subset=[col])
+        parts.append(x.groupby(list(by), dropna=False)[col]
+                     .agg(n="count", mean_dir_ret="mean", median_dir_ret="median",
+                          hit_rate=lambda v: float((v > 0).mean()))
+                     .reset_index().assign(horizon=h))
+    return pd.concat(parts, ignore_index=True)[cols] if parts else pd.DataFrame(columns=cols)
+
+
+def band_order(bands) -> list:
+    """Price-band labels sorted by their lower bound ('0-5', '5-10', ..., '100+')."""
+    def lo(b):
+        try:
+            return float(str(b).split("-")[0].rstrip("+"))
+        except ValueError:
+            return float("inf")
+    return sorted({b for b in bands if isinstance(b, str)}, key=lo)
+
+
+def sample_affordability(c: pd.DataFrame) -> pd.DataFrame:
+    """For the research option samples: one-contract cost, spread and whether it passed the
+    trading filters, per price band of the stock."""
+    from .research import price_band
+    s = c[c["source"] == "sample"].copy() if "source" in c.columns else c.iloc[0:0]
+    if s.empty:
+        return pd.DataFrame(columns=["price_band", "contracts", "median_cost", "p25_cost", "p75_cost",
+                                     "median_spread", "passed_filters"])
+    s["price_band"] = s["spot"].map(price_band)
+    s["cost"] = s["mid"] * 100
+    out = (s.groupby("price_band")
+           .agg(contracts=("contract", "count"), median_cost=("cost", "median"),
+                p25_cost=("cost", lambda v: v.quantile(0.25)), p75_cost=("cost", lambda v: v.quantile(0.75)),
+                median_spread=("spread_pct", "median"), passed_filters=("passed_filters", "mean"))
+           .reset_index())
+    out["price_band"] = pd.Categorical(out["price_band"], band_order(out["price_band"]), ordered=True)
+    return out.sort_values("price_band")
+
+
+def closed_trade_summary(ct: pd.DataFrame) -> pd.Series:
+    closed = ct[ct["exit_kind"] != "open"] if not ct.empty else ct
+    if closed.empty:
+        return pd.Series({"closed trades": 0}, name="summary")
+    return pd.Series({
+        "closed trades": len(closed), "still open": int((ct["exit_kind"] == "open").sum()),
+        "win rate": f"{(closed['pnl'] > 0).mean():.0%}",
+        "total P&L ($)": round(closed["pnl"].sum(), 2),
+        "average return": f"{closed['pnl_pct'].mean():+.0%}",
+        "fees ($)": round(closed["fees"].sum(), 2),
+        "avg entry slippage vs limit": round(closed["entry_slippage"].mean(), 4)
+        if closed["entry_slippage"].notna().any() else None,
+        "avg holding days": round(closed["holding_days"].mean(), 1) if closed["holding_days"].notna().any() else None,
+    }, name="summary")
