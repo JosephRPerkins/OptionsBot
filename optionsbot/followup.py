@@ -255,7 +255,7 @@ def run_followup(clients, log: Logbook, cfg: FollowupSettings = FOLLOWUP,
         chunk = live[i:i + cfg.snapshot_batch]
         try:
             from alpaca.data.requests import OptionSnapshotRequest
-            snaps.update(clients.option.get_option_snapshots(OptionSnapshotRequest(symbol_or_symbols=chunk)) or {})
+            snaps.update(clients.option.get_option_snapshot(OptionSnapshotRequest(symbol_or_symbols=chunk)) or {})
             fetched.update(chunk)
         except Exception as e:
             print(f"WARNING: could not fetch quotes for {len(chunk)} contracts: {e}. "

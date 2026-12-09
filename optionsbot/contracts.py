@@ -96,7 +96,7 @@ def pick_contract(clients: Clients, symbol: str, side: str, spot: float, realise
     if not contracts:
         return None, "no contracts in range"
 
-    snaps = clients.option.get_option_snapshots(
+    snaps = clients.option.get_option_snapshot(
         OptionSnapshotRequest(symbol_or_symbols=[c.symbol for c in contracts])
     )
     rows = evaluate_contracts(contracts, snaps, symbol, side, spot, realised_vol, s, today)

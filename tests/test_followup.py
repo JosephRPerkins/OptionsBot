@@ -139,7 +139,7 @@ def _clients(snaps, trading_day=True, fail_options=False, bars=None):
         calls=calls,
         trading=NS(get_calendar=lambda req: [NS(date=req.start)] if trading_day else []),
         stock=NS(get_stock_bars=lambda req: NS(df=bars if bars is not None else _bars())),
-        option=NS(get_option_snapshots=get_snaps))
+        option=NS(get_option_snapshot=get_snaps))
 
 
 def _counts(path, table="contract_followups", where=""):

@@ -160,7 +160,7 @@ def test_manage_logs_positions_orders_and_every_decision(tmp_path):
         get_account=lambda: NS(equity="1", cash="1", buying_power="1", portfolio_value="1", status="ACTIVE"),
         cancel_order_by_id=lambda i: cancelled.append(i),
         submit_order=lambda r: (sent.append(r.symbol), NS(id=f"s{len(sent)}"))[1])
-    clients = NS(trading=trading, option=NS(get_option_snapshots=lambda r: snaps))
+    clients = NS(trading=trading, option=NS(get_option_snapshot=lambda r: snaps))
 
     log = Logbook(command="manage", submit=True, path=str(tmp_path / "m.db"))
     m.manage(clients, submit=True, log=log)
