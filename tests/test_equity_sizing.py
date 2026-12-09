@@ -96,6 +96,13 @@ def test_optional_contract_ceiling_still_works():
     assert evaluate(SYM, 0.49, 0.51, Exposure(0, 0.0, frozenset(), 71_000), 0, r).qty == 5
 
 
-def test_seven_positions_allowed():
-    assert evaluate(SYM, 0.49, 0.51, Exposure(6, 0.0, frozenset(), 71_000), 0, RISK).approved
-    assert not evaluate(SYM, 0.49, 0.51, Exposure(7, 0.0, frozenset(), 71_000), 0, RISK).approved
+def test_position_count_only_limited_by_money():
+    # 20 small positions worth $2,000 in total: plenty of room left under 10% of $71k
+    assert evaluate(SYM, 0.49, 0.51, Exposure(20, 2000.0, frozenset(), 71_000), 0, RISK).approved
+    # but once the 10% is used, nothing more
+    assert not evaluate(SYM, 0.49, 0.51, Exposure(5, 7100.0, frozenset(), 71_000), 0, RISK).approved
+
+
+def test_optional_position_ceiling_still_works():
+    r = dataclasses.replace(RISK, max_open_positions=7)
+    assert not evaluate(SYM, 0.49, 0.51, Exposure(7, 0.0, frozenset(), 71_000), 0, r).approved

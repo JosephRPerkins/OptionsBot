@@ -57,7 +57,7 @@ def evaluate(
         return reject("non-positive limit price")
     if trades_this_run >= risk.max_new_trades_per_run:
         return reject("max new trades per run reached")
-    if exposure.open_positions >= risk.max_open_positions:
+    if risk.max_open_positions > 0 and exposure.open_positions >= risk.max_open_positions:
         return reject("max open positions reached")
 
     under = underlying_of(contract_symbol)

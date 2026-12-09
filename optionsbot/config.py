@@ -74,7 +74,9 @@ class RiskSettings:
     # No fixed contract count: quantity is whatever fits the per-trade limit. Set a number > 0
     # here only if you want a hard ceiling on contracts as well.
     max_contracts_per_trade: int = 0
-    max_open_positions: int = 7
+    # No fixed position count: the total premium limit decides how many fit. Set a number > 0
+    # here only if you want a hard ceiling on positions as well.
+    max_open_positions: int = 0
     # Max new trades placed in a single run
     max_new_trades_per_run: int = 2
 
