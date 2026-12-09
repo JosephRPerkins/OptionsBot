@@ -1,3 +1,3 @@
-alpaca-py
+alpaca-py>=0.45.0
 pandas
 numpy

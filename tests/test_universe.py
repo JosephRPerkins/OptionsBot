@@ -47,7 +47,7 @@ class FakeStock:
 
 def clients(assets, spec, fail_chunks=0):
     stock = FakeStock(spec, fail_chunks)
-    trading = NS(get_all_assets=lambda req: assets)
+    trading = NS(get=lambda path, params: assets if path == "/assets" else [])
     return NS(trading=trading, stock=stock, option=NS())
 
 
@@ -71,9 +71,9 @@ def test_resolve_modes_and_fallbacks(capsys):
     capped = dataclasses.replace(SETTINGS, max_universe=1)
     assert resolve_universe(clients([asset("AAA"), asset("BBB")], {}), capped)[0] == ["AAA"]
 
-    def boom(req):
+    def boom(*a, **k):
         raise RuntimeError("down")
-    c = NS(trading=NS(get_all_assets=boom))
+    c = NS(trading=NS(get=boom))
     syms, why = resolve_universe(c, SETTINGS)
     assert syms == list(SETTINGS.universe) and "unavailable" in why
     assert "WARNING" in capsys.readouterr().out
@@ -124,3 +124,17 @@ def test_scan_logs_every_symbol_but_bars_only_for_liquid(tmp_path):
     scans = dict(conn.execute("SELECT symbol, reject_reason FROM underlying_scans").fetchall())
     assert set(scans) == set(spec) and "below minimum" in scans["CHEAP"]
     assert [r[0] for r in conn.execute("SELECT DISTINCT symbol FROM underlying_bars")] == ["GOOD"]
+
+
+def test_raw_asset_dicts_with_unknown_exchange():
+    """alpaca-py's Asset model rejects exchanges it doesn't know (e.g. TXSE); the raw reply is used instead."""
+    raw = [{"symbol": "AAA", "exchange": "TXSE", "tradable": True, "attributes": ["options_enabled"]},
+           {"symbol": "BBB", "exchange": "NYSE", "tradable": False, "attributes": ["options_enabled"]},
+           {"symbol": "CCC", "exchange": "NASDAQ", "tradable": True, "attributes": []}]
+    seen = {}
+
+    def get(path, params):
+        seen.update(path=path, **params)
+        return raw
+    assert fetch_option_universe(NS(trading=NS(get=get))) == ["AAA"]
+    assert seen == {"path": "/assets", "status": "active", "asset_class": "us_equity", "attributes": "options_enabled"}

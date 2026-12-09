@@ -14,6 +14,7 @@ Steps (each one is independent: if one fails, the rest still run)
     6. fills      every order with its fill price, account activity (fees, expiries), and option
                   round trips rebuilt into closed_trades with P&L and slippage
 """
+import gc
 import sqlite3
 import time
 from datetime import date, timedelta
@@ -117,28 +118,39 @@ def collect_prices(clients, log: Logbook, symbols: List[str], today: date,
     stale = [x for x in symbols if x not in set(fresh)]
     stats = {"symbols": len(symbols), "updated": len(fresh), "backfilled": len(stale), "rows": 0, "failed": 0}
     for group, days in ((fresh, 10), (stale, rs.backfill_days)):
-        if not group:
-            continue
-        failed: set = set()
-        bars = get_daily_bars(clients, group, s, days=days, failed=failed)
-        stats["rows"] += log.bars_bulk(bars)
-        stats["failed"] += len(failed)
+        for i in range(0, len(group), rs.chunk_size):   # fetch, store, forget: one chunk in memory at a time
+            failed: set = set()
+            bars = get_daily_bars(clients, group[i:i + rs.chunk_size], s, days=days, failed=failed)
+            stats["rows"] += log.bars_bulk(bars)
+            stats["failed"] += len(failed)
+            del bars
+        gc.collect()
     print(f"Prices: {stats['updated']} stocks updated, {stats['backfilled']} backfilled, "
           f"{stats['rows']:,} bars stored" + (f", {stats['failed']} failed" if stats["failed"] else ""))
     return stats
 
 
 def load_history(db_path: str, symbols: List[str], today: date, rs: ResearchSettings = RESEARCH) -> pd.DataFrame:
+    """Stored bars for just these symbols (call it a chunk at a time)."""
+    if not symbols:
+        return pd.DataFrame(columns=["symbol", "date", "open", "high", "low", "close", "volume"])
     conn = sqlite3.connect(db_path)
     try:
-        df = pd.read_sql_query(
-            "SELECT symbol, date, open, high, low, close, volume FROM underlying_bars "
-            "WHERE date >= ? AND date <= ? ORDER BY symbol, date",
-            conn, params=((today - timedelta(days=rs.lookback_days)).isoformat(), today.isoformat()))
+        marks = ",".join("?" * len(symbols))
+        return pd.read_sql_query(
+            f"SELECT symbol, date, open, high, low, close, volume FROM underlying_bars "
+            f"WHERE symbol IN ({marks}) AND date >= ? AND date <= ? ORDER BY symbol, date",
+            conn, params=(*symbols, (today - timedelta(days=rs.lookback_days)).isoformat(), today.isoformat()))
     finally:
         conn.close()
-    want = set(symbols)
-    return df[df["symbol"].isin(want)]
+
+
+def latest_bar_date(db_path: str, today: date) -> Optional[str]:
+    conn = sqlite3.connect(db_path)
+    try:
+        return conn.execute("SELECT MAX(date) FROM underlying_bars WHERE date <= ?", (today.isoformat(),)).fetchone()[0]
+    finally:
+        conn.close()
 
 
 # ---- 2. shadow signals ------------------------------------------------------------------
@@ -147,33 +159,36 @@ def shadow_scan(log: Logbook, symbols: List[str], today: date, s: Settings = SET
     """Indicators and signal for every stock with a bar on the latest market day.
 
     Returns (shadow rows as a DataFrame, {symbol: indicator frame} for the context symbols)."""
-    hist = load_history(log.path, list(symbols) + list(rs.context_symbols), today, rs)
-    if hist.empty:
+    asof = latest_bar_date(log.path, today)
+    if asof is None:
         print("Shadow scan: no stored prices yet")
         return pd.DataFrame(), {}
-    asof = hist["date"].max()
     earnings = earnings or {}
-    rows, context, wanted = [], {}, set(symbols)
-    for sym, df in hist.groupby("symbol", sort=False):
-        df = df.set_index("date")
-        ind = indicators(df)
-        if sym in rs.context_symbols:
-            context[sym] = ind
-        if df.index[-1] != asof or sym not in wanted:
-            continue
-        r = {k: _clean(v) for k, v in ind.iloc[-1].items()}
-        price = r["close"]
-        passes_price = bool(price is not None and price >= s.min_price)
-        passes_liq = bool(passes_price and (r["avg_dollar_volume"] or 0) >= s.min_dollar_volume)
-        nxt = earnings.get(sym)
-        r.update({
-            "date": asof, "symbol": sym, "price_band": price_band(price, rs.price_bands),
-            "passes_price": passes_price, "passes_liquidity": passes_liq,
-            "would_trade": bool(passes_liq and r["breakout_side"] and r["bars"] >= s.min_bars),
-            "next_earnings": nxt,
-            "days_to_earnings": (date.fromisoformat(nxt) - date.fromisoformat(asof)).days if nxt else None,
-        })
-        rows.append(r)
+    rows, context = [], {}
+    for sym, df in load_history(log.path, list(rs.context_symbols), today, rs).groupby("symbol"):
+        context[sym] = indicators(df.set_index("date"))
+    symbols = list(symbols)
+    for i in range(0, len(symbols), rs.chunk_size):   # a chunk of stocks in memory at a time
+        hist = load_history(log.path, symbols[i:i + rs.chunk_size], today, rs)
+        for sym, df in hist.groupby("symbol", sort=False):
+            df = df.set_index("date")
+            if df.index[-1] != asof:
+                continue
+            r = {k: _clean(v) for k, v in indicators(df).iloc[-1].items()}
+            price = r["close"]
+            passes_price = bool(price is not None and price >= s.min_price)
+            passes_liq = bool(passes_price and (r["avg_dollar_volume"] or 0) >= s.min_dollar_volume)
+            nxt = earnings.get(sym)
+            r.update({
+                "date": asof, "symbol": sym, "price_band": price_band(price, rs.price_bands),
+                "passes_price": passes_price, "passes_liquidity": passes_liq,
+                "would_trade": bool(passes_liq and r["breakout_side"] and r["bars"] >= s.min_bars),
+                "next_earnings": nxt,
+                "days_to_earnings": (date.fromisoformat(nxt) - date.fromisoformat(asof)).days if nxt else None,
+            })
+            rows.append(r)
+        del hist
+    gc.collect()
     shadow = pd.DataFrame(rows)
     n = log.upsert_many("shadow_signals", rows)
     sides = shadow["breakout_side"].value_counts() if not shadow.empty else {}
@@ -226,10 +241,9 @@ def sample_options(clients, log: Logbook, shadow: pd.DataFrame, today: date, s: 
                    rs: ResearchSettings = RESEARCH, pause: float = 0.3) -> dict:
     """For shadow breakouts, log the near-the-money chain 30-60 days out. The nearest usable
     contract is marked 'sample' and followed daily; the rest are 'sample_alt' (one-off quotes)."""
-    from alpaca.data.requests import OptionSnapshotRequest
     from alpaca.trading.enums import ContractType
     from alpaca.trading.requests import GetOptionContractsRequest
-    from .contracts import evaluate_contracts
+    from .contracts import evaluate_contracts, get_snapshots
 
     stats = {"stocks": 0, "contracts": 0, "sampled": 0, "no_chain": 0, "errors": 0}
     if shadow.empty or not rs.sample_options:
@@ -253,12 +267,12 @@ def sample_options(clients, log: Logbook, shadow: pd.DataFrame, today: date, s: 
                 stats["no_chain"] += 1
                 results[sym] = "no contracts in range"
                 continue
-            snaps = clients.option.get_option_snapshot(
-                OptionSnapshotRequest(symbol_or_symbols=[c.symbol for c in contracts])) or {}
+            snaps = get_snapshots(clients, [c.symbol for c in contracts])
             rows = evaluate_contracts(contracts, snaps, sym, side, spot, r.get("realised_vol"), s, today)
         except Exception as e:
             stats["errors"] += 1
-            results[sym] = f"error: {type(e).__name__}"
+            results[sym] = f"error: {type(e).__name__}: {str(e)[:200]}"
+            print(f"  option sample for {sym} failed: {type(e).__name__}: {str(e)[:300]}")
             continue
         usable = [x for x in rows if x["mid"]]
         pick = min(usable, key=lambda x: (x["dte"], abs(x["strike"] - spot))) if usable else None

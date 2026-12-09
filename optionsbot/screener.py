@@ -39,40 +39,42 @@ def scan(clients: Clients, log: Logbook, s: Settings = SETTINGS) -> pd.DataFrame
         for symbol, rec in dropped.items():
             log.underlying_scan({"symbol": symbol, "contract_result": "not attempted (pre-screen)", **rec})
         print(f"Pre-screen: {len(universe)} liquid enough for a full scan, {len(dropped)} dropped")
-    bars = get_daily_bars(clients, universe, s)
-    available = set(bars.index.get_level_values(0)) if len(bars) else set()
-
     candidates = []
-    for symbol in universe:
-        if symbol not in available:
-            log.underlying_scan({"symbol": symbol, "reject_reason": "no data returned"})
-            continue
+    for i in range(0, len(universe), s.bar_batch):   # one batch of full histories in memory at a time
+        chunk = universe[i:i + s.bar_batch]
+        bars = get_daily_bars(clients, chunk, s)
+        available = set(bars.index.get_level_values(0)) if len(bars) else set()
+        for symbol in chunk:
+            if symbol not in available:
+                log.underlying_scan({"symbol": symbol, "reject_reason": "no data returned"})
+                continue
 
-        df = bars.loc[symbol]
-        log.bars(symbol, df)
-        signal, rec = analyse_stock_detailed(df, s)
+            df = bars.loc[symbol]
+            log.bars(symbol, df)
+            signal, rec = analyse_stock_detailed(df, s)
 
-        if signal is None:
-            rec["contract_result"] = "not attempted (no signal)"
+            if signal is None:
+                rec["contract_result"] = "not attempted (no signal)"
+                log.underlying_scan({"symbol": symbol, **rec})
+                continue
+
+            contract, result = pick_contract(
+                clients, symbol, signal.side, signal.price, signal.realised_vol, s, log
+            )
+            rec["contract_result"] = result
+            if contract is None:
+                rec["reject_reason"] = result
             log.underlying_scan({"symbol": symbol, **rec})
-            continue
+            if contract is None:
+                continue
 
-        contract, result = pick_contract(
-            clients, symbol, signal.side, signal.price, signal.realised_vol, s, log
-        )
-        rec["contract_result"] = result
-        if contract is None:
-            rec["reject_reason"] = result
-        log.underlying_scan({"symbol": symbol, **rec})
-        if contract is None:
-            continue
-
-        candidates.append({
-            "symbol": symbol,
-            "side": signal.side,
-            "spot": round(signal.price, 2),
-            **contract.to_dict(),
-        })
+            candidates.append({
+                "symbol": symbol,
+                "side": signal.side,
+                "spot": round(signal.price, 2),
+                **contract.to_dict(),
+            })
+        del bars
     return pd.DataFrame(candidates)
 
 

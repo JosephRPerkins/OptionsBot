@@ -20,6 +20,17 @@ def _g(obj, name):
     return getattr(obj, name, None) if obj is not None else None
 
 
+def get_snapshots(clients, symbols, batch: int = 100) -> dict:
+    """Option snapshots for any number of contracts. Alpaca accepts at most 100 symbols per
+    request, and a 30-60 day chain on a busy underlying (daily or weekly expiries) is often more."""
+    out = {}
+    symbols = list(symbols)
+    for i in range(0, len(symbols), batch):
+        out.update(clients.option.get_option_snapshot(
+            OptionSnapshotRequest(symbol_or_symbols=symbols[i:i + batch])) or {})
+    return out
+
+
 def evaluate_contracts(contracts, snaps, symbol: str, side: str, spot: float,
                        realised_vol: float, s: Settings, today: Optional[date] = None) -> List[dict]:
     """One row per contract with all quote/greek data, a status and a reject reason.
@@ -96,9 +107,7 @@ def pick_contract(clients: Clients, symbol: str, side: str, spot: float, realise
     if not contracts:
         return None, "no contracts in range"
 
-    snaps = clients.option.get_option_snapshot(
-        OptionSnapshotRequest(symbol_or_symbols=[c.symbol for c in contracts])
-    )
+    snaps = get_snapshots(clients, [c.symbol for c in contracts])
     rows = evaluate_contracts(contracts, snaps, symbol, side, spot, realised_vol, s, today)
 
     if log is not None:

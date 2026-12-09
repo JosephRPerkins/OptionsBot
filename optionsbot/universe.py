@@ -14,15 +14,18 @@ from .data import get_daily_bars
 
 
 def fetch_option_universe(clients) -> List[str]:
-    from alpaca.trading.enums import AssetClass, AssetStatus
-    from alpaca.trading.requests import GetAssetsRequest
-    assets = clients.trading.get_all_assets(GetAssetsRequest(
-        status=AssetStatus.ACTIVE, asset_class=AssetClass.US_EQUITY, attributes="options_enabled"))
+    """Every active, tradable US stock that Alpaca lists as option-enabled.
+
+    Uses the raw REST reply rather than alpaca-py's Asset model: the model rejects the whole list
+    whenever Alpaca adds an exchange it doesn't know yet (e.g. TXSE, the Texas Stock Exchange)."""
+    assets = clients.trading.get("/assets", {"status": "active", "asset_class": "us_equity",
+                                             "attributes": "options_enabled"})
     symbols = set()
     for a in assets or []:
-        sym = getattr(a, "symbol", "") or ""
-        attrs = getattr(a, "attributes", None)
-        if not getattr(a, "tradable", True) or not sym.isalpha():   # skips BRK.B-style symbols
+        get = a.get if isinstance(a, dict) else (lambda k, d=None, a=a: getattr(a, k, d))
+        sym = get("symbol", "") or ""
+        attrs = get("attributes", None)
+        if not get("tradable", True) or not sym.isalpha():   # skips BRK.B-style symbols
             continue
         if attrs is not None and "options_enabled" not in [str(getattr(x, "value", x)) for x in attrs]:
             continue

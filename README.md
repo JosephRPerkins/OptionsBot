@@ -97,7 +97,7 @@ The `followup` job also collects data for future analysis. It's read-only and ne
 
 The daily Telegram summary gains lines for closed trades, the research scan and the market. Sections 10 to 14 of the analysis notebook use all of this.
 
-**First run:** the price backfill for several thousand stocks takes a few minutes and adds a few hundred MB to the logbook. After that each day adds a few MB. The indicator step loads about 15 months of prices for every stock, so it needs roughly 0.5-1 GB of free memory; on a very small VM, lower `lookback_days` (it must stay above ~380 for the 200-day and 52-week measures).
+**First run:** the price backfill for several thousand stocks takes a few minutes and adds about 150 MB to the logbook. After that each day adds a few MB. Stocks are processed `chunk_size` (100) at a time, so memory stays low: in a test with 5,000 stocks the whole collection peaked at about 135 MB, which fits on a 1 GB VM. Lower `chunk_size` if memory is tight.
 
 **Earnings (optional):** get a free API key at finnhub.io and add `FINNHUB_API_KEY=...` to your local `.env`. Without it the step is skipped. The key is never printed or logged.
 
