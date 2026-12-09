@@ -78,7 +78,7 @@ class RiskSettings:
     # here only if you want a hard ceiling on positions as well.
     max_open_positions: int = 0
     # Max new trades placed in a single run
-    max_new_trades_per_run: int = 2
+    max_new_trades_per_run: int = 4
 
     def limits(self, equity: Optional[float] = None) -> Tuple[float, float]:
         """(per-trade premium limit, total premium limit) in dollars."""
@@ -89,6 +89,18 @@ class RiskSettings:
                 else self.max_total_premium
             return round(per_trade, 2), round(total, 2)
         return self.max_premium_per_trade, self.max_total_premium
+
+
+@dataclass(frozen=True)
+class RankSettings:
+    """How candidates are ordered when more qualify than the limits allow. A simple, explainable
+    score to be tested against outcomes (the notebook compares top-ranked picks with the rest),
+    not a fitted model. Each part is scored 0-1 by its rank among that run's candidates, so the
+    units don't matter; the weights say how much each part counts."""
+    w_breakout: float = 0.35     # how far past the 20-day high/low, in ATRs (further = stronger)
+    w_rel_volume: float = 0.25   # today's volume against its 20-day average (higher = more conviction)
+    w_spread: float = 0.20       # option bid/ask spread as % of mid (tighter = cheaper to trade)
+    w_iv_rv: float = 0.20        # implied vs realised volatility (lower = paying less for volatility)
 
 
 @dataclass(frozen=True)
@@ -146,6 +158,7 @@ class ResearchSettings:
 
 SETTINGS = Settings()
 RISK = RiskSettings()
+RANK = RankSettings()
 EXITS = ExitSettings()
 FOLLOWUP = FollowupSettings()
 ALERTS = AlertSettings()

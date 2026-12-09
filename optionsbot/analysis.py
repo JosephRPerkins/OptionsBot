@@ -415,3 +415,21 @@ def closed_trade_summary(ct: pd.DataFrame) -> pd.Series:
         if closed["entry_slippage"].notna().any() else None,
         "avg holding days": round(closed["holding_days"].mean(), 1) if closed["holding_days"].notna().any() else None,
     }, name="summary")
+
+
+def rank_outcomes(followups: pd.DataFrame, decisions: pd.DataFrame, groups: int = 3) -> pd.DataFrame:
+    """Did higher-scored candidates do better? Each trade candidate's option follow-up results,
+    grouped by its ranking score (high / middle / low third), whether it was bought or not."""
+    cols = ["contract", "rank", "score"]
+    if followups.empty or decisions.empty or "score" not in decisions:
+        return pd.DataFrame()
+    d = (decisions[decisions["action"].isin(["BUY", "IGNORE"]) & decisions["score"].notna()]
+         .sort_values("id").drop_duplicates("contract")[cols])
+    if len(d) < groups:
+        return pd.DataFrame()
+    labels = ["low score", "middle score", "high score"] if groups == 3 else [f"group {i + 1}" for i in range(groups)]
+    d["score_group"] = pd.qcut(d["score"].rank(method="first"), groups, labels=labels)
+    f = followups.merge(d[["contract", "score_group"]], on="contract")
+    if f.empty:
+        return pd.DataFrame()
+    return summarise_followup(followup_at_horizons(f), by="score_group")
