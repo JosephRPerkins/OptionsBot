@@ -66,13 +66,15 @@ class RiskSettings:
     so a failed lookup makes the bot more cautious rather than less."""
     # Max premium for one trade, and across all open positions and open orders, as a share of equity
     max_premium_pct_per_trade: float = 0.015
-    max_total_premium_pct: float = 0.05
+    max_total_premium_pct: float = 0.10
     # Fixed dollar fallbacks (also used when the percentage is set to 0). One contract covers
     # 100 shares, so a 2.50 option costs 250.
     max_premium_per_trade: float = 300.0
     max_total_premium: float = 1000.0
-    max_contracts_per_trade: int = 2
-    max_open_positions: int = 3
+    # No fixed contract count: quantity is whatever fits the per-trade limit. Set a number > 0
+    # here only if you want a hard ceiling on contracts as well.
+    max_contracts_per_trade: int = 0
+    max_open_positions: int = 7
     # Max new trades placed in a single run
     max_new_trades_per_run: int = 2
 

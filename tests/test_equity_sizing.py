@@ -12,12 +12,12 @@ from optionsbot.orders import load_exposure, plan_trades
 from optionsbot.risk import Exposure, evaluate
 
 SYM = "AAPL250117C00150000"
-RISK = RiskSettings()          # 1.5% per trade, 5% total, fixed $300 / $1,000 fallbacks, 2 contracts max
+RISK = RiskSettings()          # 1.5% per trade, 10% total, fixed $300 / $1,000 fallbacks, no contract cap
 
 
 def test_limits_scale_with_equity():
-    assert RISK.limits(71_000) == (1065.0, 3550.0)
-    assert RISK.limits(100_000) == (1500.0, 5000.0)
+    assert RISK.limits(71_000) == (1065.0, 7100.0)
+    assert RISK.limits(100_000) == (1500.0, 10000.0)
 
 
 def test_limits_fall_back_when_equity_unknown_or_bad():
@@ -38,9 +38,9 @@ def test_contract_too_big_for_old_cap_now_fits():
 
 
 def test_per_trade_limit_binds_quantity_and_total_room_binds_too():
-    # $450 a contract: 1.5% of $20k = $300 per trade, so none; of $71k and $3,500 already in, room is $50
+    # $450 a contract: 1.5% of $20k = $300 per trade, so none; of $71k and $7,050 already in, room is $50
     assert not evaluate(SYM, 4.40, 4.60, Exposure(0, 0.0, frozenset(), 20_000), 0, RISK).approved
-    d = evaluate(SYM, 4.40, 4.60, Exposure(1, 3500.0, frozenset({"X"}), 71_000), 0, RISK)
+    d = evaluate(SYM, 4.40, 4.60, Exposure(1, 7050.0, frozenset({"X"}), 71_000), 0, RISK)
     assert not d.approved and "budget left is 50.00" in d.reason
 
 
@@ -83,3 +83,19 @@ def test_daily_summary_shows_cash_and_buying_power(tmp_path):
     conn.close()
     text = format_daily_summary(db, date(2026, 1, 5))
     assert "Equity $71,000 · cash $45,000 · buying power $90,000" in text
+
+
+def test_no_fixed_contract_cap_quantity_from_budget():
+    # $50 a contract, $1,065 per trade at $71k -> 21 contracts
+    d = evaluate(SYM, 0.49, 0.51, Exposure(0, 0.0, frozenset(), 71_000), 0, RISK)
+    assert d.approved and d.qty == 21 and d.premium == 1050.0
+
+
+def test_optional_contract_ceiling_still_works():
+    r = dataclasses.replace(RISK, max_contracts_per_trade=5)
+    assert evaluate(SYM, 0.49, 0.51, Exposure(0, 0.0, frozenset(), 71_000), 0, r).qty == 5
+
+
+def test_seven_positions_allowed():
+    assert evaluate(SYM, 0.49, 0.51, Exposure(6, 0.0, frozenset(), 71_000), 0, RISK).approved
+    assert not evaluate(SYM, 0.49, 0.51, Exposure(7, 0.0, frozenset(), 71_000), 0, RISK).approved

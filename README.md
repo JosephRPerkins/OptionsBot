@@ -30,10 +30,10 @@ python -m optionsbot export           # dump the logbook to CSV files for analys
 
 ## Risk rules
 Defined in `optionsbot/config.py` (`RiskSettings`) and enforced in `optionsbot/risk.py`. Since the bot only buys options, the premium paid is the maximum loss.
-- **Scaled to the account:** max premium per trade is 1.5% of equity and max total premium across open positions and open orders is 5% of equity (`max_premium_pct_per_trade`, `max_total_premium_pct`). Equity is read from Alpaca on every `trade` run and printed, e.g. `Limits (equity $71,000): $1,065 per trade, $3,550 total premium`.
+- **Scaled to the account:** max premium per trade is 1.5% of equity and max total premium across open positions and open orders is 10% of equity (`max_premium_pct_per_trade`, `max_total_premium_pct`). Equity is read from Alpaca on every `trade` run and printed, e.g. `Limits (equity $71,000): $1,065 per trade, $7,100 total premium`.
 - If equity can't be read, or a percentage is set to 0, the fixed dollar limits (`max_premium_per_trade` $300, `max_total_premium` $1,000) are used, so a failed lookup makes the bot more cautious, not less
-- Max contracts per trade
-- Max open positions, and max new trades per run
+- No fixed contract count: the bot buys as many contracts as fit the per-trade limit (set `max_contracts_per_trade` above 0 for a hard ceiling)
+- Max 7 open positions, and max 2 new trades per run
 - No second position in an underlying you already hold
 - Orders are day limit buys at the mid price (never above the ask)
 - The bot refuses to run if the account is not paper

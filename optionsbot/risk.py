@@ -71,7 +71,9 @@ def evaluate(
     room_total = total_limit - exposure.committed_premium
     budget = min(per_trade_limit, room_total)
 
-    qty = min(math.floor(budget / cost_per_contract), risk.max_contracts_per_trade)
+    qty = math.floor(budget / cost_per_contract)
+    if risk.max_contracts_per_trade > 0:
+        qty = min(qty, risk.max_contracts_per_trade)
     if qty < 1:
         return reject(
             f"one contract costs {cost_per_contract:.2f}, budget left is {max(budget, 0):.2f}"
