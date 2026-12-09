@@ -241,10 +241,9 @@ def sample_options(clients, log: Logbook, shadow: pd.DataFrame, today: date, s: 
                    rs: ResearchSettings = RESEARCH, pause: float = 0.3) -> dict:
     """For shadow breakouts, log the near-the-money chain 30-60 days out. The nearest usable
     contract is marked 'sample' and followed daily; the rest are 'sample_alt' (one-off quotes)."""
-    from alpaca.data.requests import OptionSnapshotRequest
     from alpaca.trading.enums import ContractType
     from alpaca.trading.requests import GetOptionContractsRequest
-    from .contracts import evaluate_contracts
+    from .contracts import evaluate_contracts, get_snapshots
 
     stats = {"stocks": 0, "contracts": 0, "sampled": 0, "no_chain": 0, "errors": 0}
     if shadow.empty or not rs.sample_options:
@@ -268,12 +267,12 @@ def sample_options(clients, log: Logbook, shadow: pd.DataFrame, today: date, s: 
                 stats["no_chain"] += 1
                 results[sym] = "no contracts in range"
                 continue
-            snaps = clients.option.get_option_snapshot(
-                OptionSnapshotRequest(symbol_or_symbols=[c.symbol for c in contracts])) or {}
+            snaps = get_snapshots(clients, [c.symbol for c in contracts])
             rows = evaluate_contracts(contracts, snaps, sym, side, spot, r.get("realised_vol"), s, today)
         except Exception as e:
             stats["errors"] += 1
-            results[sym] = f"error: {type(e).__name__}"
+            results[sym] = f"error: {type(e).__name__}: {str(e)[:200]}"
+            print(f"  option sample for {sym} failed: {type(e).__name__}: {str(e)[:300]}")
             continue
         usable = [x for x in rows if x["mid"]]
         pick = min(usable, key=lambda x: (x["dte"], abs(x["strike"] - spot))) if usable else None

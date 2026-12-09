@@ -315,8 +315,8 @@ def test_run_research_end_to_end_and_summary(tmp_path, monkeypatch):
     def fail_orders(req):
         raise RuntimeError("orders down")
     clients = NS(stock=Stock(fr), option=ch.option,
-                 trading=NS(get_all_assets=lambda req: assets, get_option_contracts=ch.trading.get_option_contracts,
-                            get_orders=fail_orders, get=lambda p, q: []))
+                 trading=NS(get_option_contracts=ch.trading.get_option_contracts, get_orders=fail_orders,
+                            get=lambda p, q: assets if p == "/assets" else []))
     monkeypatch.setattr(research.time, "sleep", lambda s: None)
     log = logbook(tmp_path)
     out = research.run_research(clients, log, TODAY)
@@ -337,6 +337,17 @@ def test_a_failing_step_does_not_stop_the_rest(tmp_path, monkeypatch):
     def boom(*a, **k):
         raise RuntimeError("down")
     monkeypatch.setattr(research, "sample_options", boom)
-    clients = NS(stock=Stock(fr), option=NS(), trading=NS(get_all_assets=lambda req: [], get_orders=boom, get=boom))
+    clients = NS(stock=Stock(fr), option=NS(), trading=NS(get_orders=boom, get=lambda p, q: [] if p == "/assets" else boom()))
     out = research.run_research(clients, logbook(tmp_path), TODAY)
     assert out["errors"] == ["options"] and out["shadow"] > 0 and out["fills"] is not None
+
+
+def test_snapshots_requested_in_batches_of_100():
+    from optionsbot.contracts import get_snapshots
+    sizes = []
+
+    def snap(req):
+        sizes.append(len(req.symbol_or_symbols))
+        return {x: x for x in req.symbol_or_symbols}
+    out = get_snapshots(NS(option=NS(get_option_snapshot=snap)), [f"S{i}" for i in range(250)])
+    assert sizes == [100, 100, 50] and len(out) == 250
