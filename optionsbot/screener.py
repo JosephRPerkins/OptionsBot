@@ -14,9 +14,10 @@ import argparse
 
 import pandas as pd
 
-from .config import SETTINGS, Credentials
+from .config import SETTINGS, Credentials, Settings
 from .contracts import pick_contract
 from .data import Clients, get_daily_bars
+from .universe import prefilter, resolve_universe
 from .alerts import Notifier, send_daily_summary, send_error, send_run_alert, send_test
 from .followup import is_trading_day, market_today, run_followup
 from .logbook import Logbook, export_csv, settings_snapshot
@@ -28,14 +29,20 @@ DISPLAY_COLS = ["symbol", "side", "spot", "contract", "strike", "expiry", "dte",
                 "mid", "spread_pct", "open_interest", "iv", "iv_rv", "delta"]
 
 
-def scan(clients: Clients, log: Logbook) -> pd.DataFrame:
+def scan(clients: Clients, log: Logbook, s: Settings = SETTINGS) -> pd.DataFrame:
     """Scan the universe. Every symbol and every contract considered is logged."""
-    s = SETTINGS
-    bars = get_daily_bars(clients, s.universe, s)
-    available = set(bars.index.get_level_values(0))
+    universe, source = resolve_universe(clients, s)
+    print(f"Universe: {source}")
+    if s.universe_mode == "all_options":
+        universe, dropped = prefilter(clients, universe, s)
+        for symbol, rec in dropped.items():
+            log.underlying_scan({"symbol": symbol, "contract_result": "not attempted (pre-screen)", **rec})
+        print(f"Pre-screen: {len(universe)} liquid enough for a full scan, {len(dropped)} dropped")
+    bars = get_daily_bars(clients, universe, s)
+    available = set(bars.index.get_level_values(0)) if len(bars) else set()
 
     candidates = []
-    for symbol in s.universe:
+    for symbol in universe:
         if symbol not in available:
             log.underlying_scan({"symbol": symbol, "reject_reason": "no data returned"})
             continue

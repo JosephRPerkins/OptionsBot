@@ -5,6 +5,8 @@ Alpaca-based options trading bot. Buy-only (long calls and puts), paper trading 
 Screener, risk-checked order planner and exit manager. Orders are only sent or cancelled with an explicit `--submit` flag, and only on the Alpaca paper account.
 
 ## How the screener works
+**Universe:** by default every active US stock that Alpaca lists as option-enabled (thousands, fetched fresh each run). A quick pre-screen on two weeks of bars drops cheap and thinly traded stocks, and only the survivors get the full 400-day history. Every stock is still logged with the reason it was dropped. Set `universe_mode = "static"` in `config.py` to scan only the short list in `Settings.universe`, or `max_universe` to try a small slice first. If Alpaca's stock list can't be fetched, the static list is used and a warning is printed.
+
 1. **Liquidity:** drops underlyings with low price or low average dollar volume.
 2. **Signal:** a 20-day breakout above the 50- and 200-day averages gives a call candidate; a breakdown below both gives a put candidate.
 3. **Contract:** looks 30-60 days out within 3% of the stock price, removes wide-spread or low open-interest contracts, and drops contracts whose implied volatility is far above recent realised volatility. The tightest-spread contract is chosen.
