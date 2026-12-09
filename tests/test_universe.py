@@ -12,7 +12,7 @@ from optionsbot.screener import scan
 from optionsbot.universe import fetch_option_universe, prefilter, resolve_universe
 
 
-def asset(sym, tradable=True, attrs=("options_enabled",)):
+def asset(sym, tradable=True, attrs=("has_options",)):
     return NS(symbol=sym, tradable=tradable, attributes=list(attrs))
 
 
@@ -56,7 +56,7 @@ FAST = dataclasses.replace(SETTINGS, bar_batch=2)
 
 def test_universe_filters_untradable_odd_symbols_and_non_option(monkeypatch):
     assets = [asset("AAA"), asset("BBB", tradable=False), asset("BRK.B"), asset("CCC", attrs=()),
-              asset("DDD", attrs=("fractional_eh_enabled", "options_enabled"))]
+              asset("DDD", attrs=("fractional_eh_enabled", "has_options"))]
     assert fetch_option_universe(clients(assets, {})) == ["AAA", "DDD"]
 
 
@@ -128,13 +128,14 @@ def test_scan_logs_every_symbol_but_bars_only_for_liquid(tmp_path):
 
 def test_raw_asset_dicts_with_unknown_exchange():
     """alpaca-py's Asset model rejects exchanges it doesn't know (e.g. TXSE); the raw reply is used instead."""
-    raw = [{"symbol": "AAA", "exchange": "TXSE", "tradable": True, "attributes": ["options_enabled"]},
-           {"symbol": "BBB", "exchange": "NYSE", "tradable": False, "attributes": ["options_enabled"]},
-           {"symbol": "CCC", "exchange": "NASDAQ", "tradable": True, "attributes": []}]
+    raw = [{"symbol": "AAA", "exchange": "TXSE", "tradable": True, "attributes": ["has_options"]},
+           {"symbol": "BBB", "exchange": "NYSE", "tradable": False, "attributes": ["has_options"]},
+           {"symbol": "CCC", "exchange": "NASDAQ", "tradable": True, "attributes": []},
+           {"symbol": "DDD", "exchange": "OTC", "tradable": True, "attributes": ["has_options"]}]
     seen = {}
 
     def get(path, params):
         seen.update(path=path, **params)
         return raw
     assert fetch_option_universe(NS(trading=NS(get=get))) == ["AAA"]
-    assert seen == {"path": "/assets", "status": "active", "asset_class": "us_equity", "attributes": "options_enabled"}
+    assert seen == {"path": "/assets", "status": "active", "asset_class": "us_equity", "attributes": "has_options"}  # Alpaca's exact name

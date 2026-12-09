@@ -13,13 +13,18 @@ from .config import Settings
 from .data import get_daily_bars
 
 
+# Alpaca's asset attribute for "this stock has listed options" (the API ignores names it doesn't
+# know and returns every asset, so the name has to be exactly right)
+OPTIONS_ATTRIBUTE = "has_options"
+
+
 def fetch_option_universe(clients) -> List[str]:
     """Every active, tradable US stock that Alpaca lists as option-enabled.
 
     Uses the raw REST reply rather than alpaca-py's Asset model: the model rejects the whole list
     whenever Alpaca adds an exchange it doesn't know yet (e.g. TXSE, the Texas Stock Exchange)."""
     assets = clients.trading.get("/assets", {"status": "active", "asset_class": "us_equity",
-                                             "attributes": "options_enabled"})
+                                             "attributes": OPTIONS_ATTRIBUTE})
     symbols = set()
     for a in assets or []:
         get = a.get if isinstance(a, dict) else (lambda k, d=None, a=a: getattr(a, k, d))
@@ -27,7 +32,9 @@ def fetch_option_universe(clients) -> List[str]:
         attrs = get("attributes", None)
         if not get("tradable", True) or not sym.isalpha():   # skips BRK.B-style symbols
             continue
-        if attrs is not None and "options_enabled" not in [str(getattr(x, "value", x)) for x in attrs]:
+        if attrs is not None and OPTIONS_ATTRIBUTE not in [str(getattr(x, "value", x)) for x in attrs]:
+            continue
+        if str(get("exchange", "") or "").upper() == "OTC":   # OTC listings: thin, patchy data
             continue
         symbols.add(sym)
     return sorted(symbols)
