@@ -308,7 +308,7 @@ def test_earnings_off_without_key_and_hides_token(tmp_path, capsys, monkeypatch)
 def test_run_research_end_to_end_and_summary(tmp_path, monkeypatch):
     monkeypatch.delenv("FINNHUB_API_KEY", raising=False)
     fr = frames_fixture()
-    assets = [NS(symbol=s, tradable=True, attributes=["options_enabled"]) for s in ("BIG", "CHEAP", "DOWN", "FLAT")]
+    assets = [NS(symbol=s, tradable=True, attributes=["has_options"]) for s in ("BIG", "CHEAP", "DOWN", "FLAT")]
     spots = {s: f["close"].iloc[-1] for s, f in fr.items()}
     ch = chain_clients(spots)
 
