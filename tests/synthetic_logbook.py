@@ -98,7 +98,7 @@ def _followup_clients(bars, i, day, rng, seen):
 
     return NS(trading=NS(get_calendar=lambda req: [NS(date=req.start)]),
               stock=NS(get_stock_bars=lambda req: NS(df=stock_df)),
-              option=NS(get_option_snapshots=snapshots))
+              option=NS(get_option_snapshot=snapshots))
 
 
 def _stamp(path: str, run_id: str, when: datetime) -> None:

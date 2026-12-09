@@ -61,7 +61,7 @@ def manage(clients: Clients, submit: bool = False, cfg: ExitSettings = EXITS, lo
         o.symbol for o in open_orders
         if str(getattr(o.side, "value", o.side)).lower() == "sell"
     }
-    snaps = clients.option.get_option_snapshots(
+    snaps = clients.option.get_option_snapshot(
         OptionSnapshotRequest(symbol_or_symbols=[p.symbol for p in positions])
     )
 
