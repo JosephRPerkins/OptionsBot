@@ -26,7 +26,16 @@ class Credentials:
 
 @dataclass(frozen=True)
 class Settings:
-    # Universe of underlyings to scan
+    # Which stocks to scan. "all_options" = every active US stock that Alpaca says has options
+    # (thousands, refreshed from Alpaca each run); "static" = only the list below.
+    universe_mode: str = "all_options"
+    max_universe: int = 0            # 0 = no limit; set e.g. 300 to try a small slice first
+    prefilter_days: int = 14         # calendar days of bars for the quick liquidity pre-screen
+    prefilter_slack: float = 0.5     # pre-screen keeps stocks at half the dollar-volume minimum,
+                                     # because it averages fewer days; the full check is exact
+    bar_batch: int = 200             # symbols per market-data request
+    # The static list: used when universe_mode is "static", and as the fallback if Alpaca's
+    # asset list can't be fetched
     universe: tuple = ("AAPL", "MSFT", "NVDA", "AMZN", "META", "TSLA", "AMD", "SPY", "QQQ")
 
     # Stage 1: liquidity filter on the underlying
