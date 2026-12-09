@@ -1,6 +1,7 @@
 """Central configuration. Secrets come from environment variables only."""
 import os
 from dataclasses import dataclass, field
+from typing import Optional, Tuple
 
 
 def _env(name: str) -> str:
@@ -58,16 +59,36 @@ class Settings:
 
 @dataclass(frozen=True)
 class RiskSettings:
-    """Hard limits. Because the bot only buys options, premium paid is the max loss."""
-    # Max premium paid for a single trade, in account currency (USD). One contract
-    # covers 100 shares, so a 2.50 option costs 250.
+    """Hard limits. Because the bot only buys options, premium paid is the max loss.
+
+    The premium limits scale with the account: a percentage of equity (cash plus everything held)
+    read from Alpaca on each run. If equity can't be read, the fixed dollar limits are used instead,
+    so a failed lookup makes the bot more cautious rather than less."""
+    # Max premium for one trade, and across all open positions and open orders, as a share of equity
+    max_premium_pct_per_trade: float = 0.015
+    max_total_premium_pct: float = 0.10
+    # Fixed dollar fallbacks (also used when the percentage is set to 0). One contract covers
+    # 100 shares, so a 2.50 option costs 250.
     max_premium_per_trade: float = 300.0
-    max_contracts_per_trade: int = 2
-    # Max premium committed across all open positions and open orders
     max_total_premium: float = 1000.0
-    max_open_positions: int = 3
+    # No fixed contract count: quantity is whatever fits the per-trade limit. Set a number > 0
+    # here only if you want a hard ceiling on contracts as well.
+    max_contracts_per_trade: int = 0
+    # No fixed position count: the total premium limit decides how many fit. Set a number > 0
+    # here only if you want a hard ceiling on positions as well.
+    max_open_positions: int = 0
     # Max new trades placed in a single run
     max_new_trades_per_run: int = 2
+
+    def limits(self, equity: Optional[float] = None) -> Tuple[float, float]:
+        """(per-trade premium limit, total premium limit) in dollars."""
+        if equity is not None and equity > 0:
+            per_trade = self.max_premium_pct_per_trade * equity if self.max_premium_pct_per_trade > 0 \
+                else self.max_premium_per_trade
+            total = self.max_total_premium_pct * equity if self.max_total_premium_pct > 0 \
+                else self.max_total_premium
+            return round(per_trade, 2), round(total, 2)
+        return self.max_premium_per_trade, self.max_total_premium
 
 
 @dataclass(frozen=True)

@@ -15,11 +15,19 @@ def load_exposure(clients: Clients, log=None) -> Exposure:
     open_orders = list(clients.trading.get_orders(
         GetOrdersRequest(status=QueryOrderStatus.OPEN, limit=500)
     ))
+    equity = None
+    try:
+        account = clients.trading.get_account()
+        equity = float(getattr(account, "equity", None))
+    except Exception as e:
+        print(f"WARNING: could not read account equity ({type(e).__name__}: {e}); using the fixed dollar limits")
+        account = None
     if log is not None:
-        log.account(clients.trading.get_account())
+        if account is not None:
+            log.account(account)
         log.positions([p for p in positions if underlying_of(p.symbol)])
         log.orders(open_orders)
-    return exposure_from(positions, open_orders)
+    return exposure_from(positions, open_orders, equity)
 
 
 def plan_trades(
@@ -33,7 +41,7 @@ def plan_trades(
     unders = set(exposure.underlyings)
 
     for _, row in candidates.iterrows():
-        running = Exposure(open_positions, committed, frozenset(unders))
+        running = Exposure(open_positions, committed, frozenset(unders), exposure.equity)
         d: Decision = evaluate(row["contract"], row["bid"], row["ask"], running, trades, risk)
         plans.append({"symbol": row["symbol"], "contract": row["contract"], "decision": d})
         if d.approved:

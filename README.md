@@ -30,9 +30,10 @@ python -m optionsbot export           # dump the logbook to CSV files for analys
 
 ## Risk rules
 Defined in `optionsbot/config.py` (`RiskSettings`) and enforced in `optionsbot/risk.py`. Since the bot only buys options, the premium paid is the maximum loss.
-- Max premium per trade and max contracts per trade
-- Max total premium across open positions and open orders
-- Max open positions, and max new trades per run
+- **Scaled to the account:** max premium per trade is 1.5% of equity and max total premium across open positions and open orders is 10% of equity (`max_premium_pct_per_trade`, `max_total_premium_pct`). Equity is read from Alpaca on every `trade` run and printed, e.g. `Limits (equity $71,000): $1,065 per trade, $7,100 total premium`.
+- If equity can't be read, or a percentage is set to 0, the fixed dollar limits (`max_premium_per_trade` $300, `max_total_premium` $1,000) are used, so a failed lookup makes the bot more cautious, not less
+- No fixed contract count: the bot buys as many contracts as fit the per-trade limit (set `max_contracts_per_trade` above 0 for a hard ceiling)
+- No fixed position count: positions are limited by the 10% total (set `max_open_positions` above 0 for a hard ceiling). Max 2 new trades per run
 - No second position in an underlying you already hold
 - Orders are day limit buys at the mid price (never above the ask)
 - The bot refuses to run if the account is not paper
@@ -101,7 +102,7 @@ Treat the token like a password: anyone with it can send messages as your bot. I
 **What you get** (change in `AlertSettings` in `optionsbot/config.py`)
 - `trade --submit`: each order sent, with days to expiry, delta, IV and spread, plus any order that failed
 - `manage --submit`: each sell or cancel and the reason (take profit, stop loss, expiry), plus anything that couldn't be sent
-- `followup`: one daily summary (symbols scanned, orders, open positions with unrealised P&L, contracts re-priced, equity). It doubles as a "the bot ran" signal; if it doesn't arrive, check the job.
+- `followup`: one daily summary (symbols scanned, orders, open positions with unrealised P&L, contracts re-priced, and equity, cash and buying power). It doubles as a "the bot ran" signal; if it doesn't arrive, check the job.
 - Any run that crashes
 - Dry runs are silent by default (`notify_dry_run = False`). Holds and skips never alert.
 

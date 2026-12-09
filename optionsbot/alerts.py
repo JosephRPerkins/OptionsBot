@@ -231,7 +231,7 @@ def format_daily_summary(db_path: str, day: date, paper: bool = True,
                          "JOIN runs r ON r.run_id = p.run_id WHERE r.run_date = ?", (d,))
     fol = _read(db_path, "SELECT status, role, settle_value FROM contract_followups "
                          "WHERE followup_date = ?", (d,))
-    acct = _read(db_path, "SELECT a.equity, a.cash FROM account_snapshots a JOIN runs r ON r.run_id = a.run_id "
+    acct = _read(db_path, "SELECT a.equity, a.cash, a.buying_power FROM account_snapshots a JOIN runs r ON r.run_id = a.run_id "
                           "WHERE r.run_date = ? ORDER BY a.ts DESC, a.id DESC LIMIT 1", (d,))
 
     lines = [f"📊 {_title(paper)} — {day:%a} {day.day} {day:%b}"]
@@ -281,7 +281,13 @@ def format_daily_summary(db_path: str, day: date, paper: bool = True,
                      f"and {counts.get('no_quote', 0)} had no usable quote")
 
     if not acct.empty and pd.notna(acct.iloc[0]["equity"]):
-        lines.append(f"Equity ${acct.iloc[0]['equity']:,.0f}")
+        a = acct.iloc[0]
+        bits = [f"Equity ${a['equity']:,.0f}"]
+        if pd.notna(a["cash"]):
+            bits.append(f"cash ${a['cash']:,.0f}")
+        if pd.notna(a["buying_power"]):
+            bits.append(f"buying power ${a['buying_power']:,.0f}")
+        lines.append(" · ".join(bits))
     if len(lines) == 2 and lines[1].startswith("Scan: none"):
         lines.append("Nothing recorded today.")
     return "\n".join(lines)
