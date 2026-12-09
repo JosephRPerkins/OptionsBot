@@ -127,6 +127,7 @@ class ResearchSettings:
     enabled: bool = True
     backfill_days: int = 400          # history fetched the first time a stock is seen
     lookback_days: int = 450          # calendar days of stored history used for the indicators
+    chunk_size: int = 100             # stocks processed at a time: keeps memory low on small VMs
     # Always collected, for market context (trend and a volatility proxy)
     context_symbols: tuple = ("SPY", "QQQ", "IWM", "DIA", "VIXY")
     # Price bands used to group stocks in the analysis
