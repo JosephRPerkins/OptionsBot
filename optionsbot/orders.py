@@ -7,6 +7,7 @@ from alpaca.trading.requests import GetOrdersRequest, LimitOrderRequest
 
 from .config import RISK, Credentials, RiskSettings
 from .data import Clients
+from .ranking import score_detail
 from .risk import Decision, Exposure, evaluate, exposure_from, underlying_of
 
 
@@ -33,7 +34,8 @@ def load_exposure(clients: Clients, log=None) -> Exposure:
 def plan_trades(
     candidates: pd.DataFrame, exposure: Exposure, risk: RiskSettings = RISK
 ) -> List[dict]:
-    """Run candidates through the risk rules, tracking exposure as trades are approved."""
+    """Run candidates through the risk rules in the order given (best-ranked first, see
+    ranking.py), tracking exposure as trades are approved."""
     plans = []
     trades = 0
     open_positions = exposure.open_positions
@@ -43,7 +45,9 @@ def plan_trades(
     for _, row in candidates.iterrows():
         running = Exposure(open_positions, committed, frozenset(unders), exposure.equity)
         d: Decision = evaluate(row["contract"], row["bid"], row["ask"], running, trades, risk)
-        plans.append({"symbol": row["symbol"], "contract": row["contract"], "decision": d})
+        plans.append({"symbol": row["symbol"], "contract": row["contract"], "decision": d,
+                      "rank": row.get("rank"), "score": row.get("score"),
+                      "score_detail": score_detail(row) if "score" in row else None})
         if d.approved:
             trades += 1
             open_positions += 1

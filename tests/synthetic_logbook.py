@@ -26,6 +26,7 @@ from optionsbot.fills import sync_fills
 from optionsbot.followup import run_followup
 from optionsbot.logbook import TABLES, Logbook, settings_snapshot
 from optionsbot.orders import plan_trades
+from optionsbot.ranking import breakout_atr, rank_candidates
 from optionsbot.risk import Exposure, underlying_of
 from optionsbot.screener import log_plans
 from optionsbot.signals import analyse_stock_detailed
@@ -259,7 +260,10 @@ def build(path: str, days: int = 60, seed: int = 7) -> str:
             if sel:
                 rec["contract_result"] = f"selected {sel[0]['contract']} of {len(rows)} contracts"
                 best = {k: v for k, v in sel[0].items() if k != "raw_json"}
-                candidates.append({"symbol": sym, "side": signal.side, "spot": round(signal.price, 2), **best})
+                candidates.append({"symbol": sym, "side": signal.side, "spot": round(signal.price, 2), **best,
+                                   "rel_volume": rec.get("rel_volume"),
+                                   "breakout_atr": breakout_atr(signal.side, rec.get("price"), rec.get("prior_high"),
+                                                                rec.get("prior_low"), rec.get("atr_pct"))})
             else:
                 rec["contract_result"] = f"none of {len(rows)} contracts passed filters"
                 rec["reject_reason"] = rec["contract_result"]
@@ -269,7 +273,7 @@ def build(path: str, days: int = 60, seed: int = 7) -> str:
             exposure = Exposure(len(positions),
                                 sum(p["entry"] * p["qty"] * 100 for p in positions.values()),
                                 frozenset(p["symbol"] for p in positions.values()))
-            plans = plan_trades(pd.DataFrame(candidates), exposure)
+            plans = plan_trades(rank_candidates(pd.DataFrame(candidates)), exposure)
             order_ids = {}
             for p in plans:
                 d = p["decision"]

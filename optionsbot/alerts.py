@@ -155,9 +155,13 @@ def format_trade_alert(decisions: pd.DataFrame, context: Dict[str, dict], dry_ru
     if sent.empty and failed.empty and planned.empty:
         return None
 
+    n_cands = int(decisions["action"].isin(["BUY", "IGNORE"]).sum())
+
     def line(r, verb):
         ctx = context.get(r["contract"], {})
         bits = []
+        if pd.notna(r.get("rank")) and pd.notna(r.get("score")):
+            bits.append(f"rank {int(r['rank'])} of {n_cands} (score {r['score']:.2f})")
         if pd.notna(ctx.get("dte")):
             bits.append(f"{int(ctx['dte'])} DTE")
         if pd.notna(ctx.get("delta")):

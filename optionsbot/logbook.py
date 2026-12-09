@@ -80,7 +80,7 @@ CREATE TABLE IF NOT EXISTS contract_candidates (
 CREATE TABLE IF NOT EXISTS decisions (
     id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, ts TEXT, action TEXT,
     symbol TEXT, contract TEXT, qty REAL, limit_price REAL, premium REAL,
-    reason TEXT, submitted INTEGER, order_id TEXT
+    reason TEXT, submitted INTEGER, order_id TEXT, rank INTEGER, score REAL, score_detail TEXT
 );
 CREATE TABLE IF NOT EXISTS position_snapshots (
     id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, ts TEXT, contract TEXT,
@@ -397,12 +397,14 @@ class Logbook:
     # ---- what was done ----------------------------------------------------------
     def decision(self, action: str, reason: str, symbol: Optional[str] = None,
                  contract: Optional[str] = None, qty=None, limit_price=None,
-                 premium=None, submitted: bool = False, order_id=None) -> None:
-        """action is one of BUY, IGNORE, SELL, KEEP, CANCEL, SKIP."""
+                 premium=None, submitted: bool = False, order_id=None, rank=None, score=None,
+                 score_detail=None) -> None:
+        """action is one of BUY, IGNORE, SELL, KEEP, CANCEL, SKIP. rank/score: trade candidates only."""
         self._safe_insert("decisions", {
             "action": action, "symbol": symbol, "contract": contract, "qty": qty,
             "limit_price": limit_price, "premium": premium, "reason": reason,
             "submitted": submitted, "order_id": str(order_id) if order_id else None,
+            "rank": rank, "score": score, "score_detail": score_detail,
         })
 
     def finish(self, status: str = "ok", error: Optional[str] = None) -> None:

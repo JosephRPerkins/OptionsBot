@@ -11,6 +11,8 @@ Screener, risk-checked order planner and exit manager. Orders are only sent or c
 2. **Signal:** a 20-day breakout above the 50- and 200-day averages gives a call candidate; a breakdown below both gives a put candidate.
 3. **Contract:** looks 30-60 days out within 3% of the stock price, removes wide-spread or low open-interest contracts, and drops contracts whose implied volatility is far above recent realised volatility. The tightest-spread contract is chosen.
 
+4. **Ranking:** when more candidates qualify than the limits allow, they are taken best-first by a simple score (`optionsbot/ranking.py`, weights in `RankSettings`): how far the stock broke through its 20-day high or low in ATRs (35%), relative volume (25%), option spread (20%, tighter is better) and implied vs realised volatility (20%, lower is better). Each part is scored by its rank among that run's candidates. Every candidate's rank and score are logged with its decision, bought or not, and the notebook checks whether high-scored picks actually did better.
+
 All thresholds live in `optionsbot/config.py`.
 
 ## Setup
@@ -34,7 +36,7 @@ Defined in `optionsbot/config.py` (`RiskSettings`) and enforced in `optionsbot/r
 - **Scaled to the account:** max premium per trade is 1.5% of equity and max total premium across open positions and open orders is 10% of equity (`max_premium_pct_per_trade`, `max_total_premium_pct`). Equity is read from Alpaca on every `trade` run and printed, e.g. `Limits (equity $71,000): $1,065 per trade, $7,100 total premium`.
 - If equity can't be read, or a percentage is set to 0, the fixed dollar limits (`max_premium_per_trade` $300, `max_total_premium` $1,000) are used, so a failed lookup makes the bot more cautious, not less
 - No fixed contract count: the bot buys as many contracts as fit the per-trade limit (set `max_contracts_per_trade` above 0 for a hard ceiling)
-- No fixed position count: positions are limited by the 10% total (set `max_open_positions` above 0 for a hard ceiling). Max 2 new trades per run
+- No fixed position count: positions are limited by the 10% total (set `max_open_positions` above 0 for a hard ceiling). Max 4 new trades per run
 - No second position in an underlying you already hold
 - Orders are day limit buys at the mid price (never above the ask)
 - The bot refuses to run if the account is not paper

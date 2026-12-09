@@ -265,3 +265,11 @@ def test_affordability_and_closed_trades(tables):
     assert list(aff["price_band"].astype(str)) == sorted(aff["price_band"].astype(str), key=lambda b: float(b.split("-")[0].rstrip("+")))
     summ = closed_trade_summary(tables["closed_trades"])
     assert summ["closed trades"] > 0 and "win rate" in summ
+
+
+def test_rank_outcomes(tables):
+    from optionsbot.analysis import rank_outcomes
+    d = tables["decisions"]
+    assert d.loc[d["action"].isin(["BUY", "IGNORE"]), "score"].notna().any()
+    out = rank_outcomes(tables["contract_followups"], d)
+    assert not out.empty and set(out["score_group"].astype(str)) <= {"low score", "middle score", "high score"}

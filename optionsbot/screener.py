@@ -17,6 +17,7 @@ import pandas as pd
 from .config import RESEARCH, RISK, SETTINGS, Credentials, Settings
 from .contracts import pick_contract
 from .data import Clients, get_daily_bars
+from .ranking import breakout_atr, rank_candidates
 from .research import run_research
 from .universe import prefilter, resolve_universe
 from .alerts import Notifier, send_daily_summary, send_error, send_run_alert, send_test
@@ -26,7 +27,7 @@ from .manage import manage
 from .orders import load_exposure, plan_trades, require_paper, submit
 from .signals import analyse_stock_detailed
 
-DISPLAY_COLS = ["symbol", "side", "spot", "contract", "strike", "expiry", "dte", "bid", "ask",
+DISPLAY_COLS = ["rank", "score", "symbol", "side", "spot", "contract", "strike", "expiry", "dte", "bid", "ask",
                 "mid", "spread_pct", "open_interest", "iv", "iv_rv", "delta"]
 
 
@@ -73,9 +74,12 @@ def scan(clients: Clients, log: Logbook, s: Settings = SETTINGS) -> pd.DataFrame
                 "side": signal.side,
                 "spot": round(signal.price, 2),
                 **contract.to_dict(),
+                "rel_volume": rec.get("rel_volume"),
+                "breakout_atr": breakout_atr(signal.side, rec.get("price"), rec.get("prior_high"),
+                                             rec.get("prior_low"), rec.get("atr_pct")),
             })
         del bars
-    return pd.DataFrame(candidates)
+    return rank_candidates(pd.DataFrame(candidates))
 
 
 def log_plans(log: Logbook, plans, order_ids=None, submitted: bool = False) -> None:
@@ -90,10 +94,23 @@ def log_plans(log: Logbook, plans, order_ids=None, submitted: bool = False) -> N
                 symbol=p["symbol"], contract=p["contract"], qty=d.qty,
                 limit_price=d.limit_price, premium=d.premium,
                 submitted=p["contract"] in order_ids, order_id=order_ids.get(p["contract"]),
+                **_rank_fields(p),
             )
         else:
             log.decision("IGNORE", d.reason, symbol=p["symbol"], contract=p["contract"],
-                         limit_price=d.limit_price)
+                         limit_price=d.limit_price, **_rank_fields(p))
+
+
+def _rk(p) -> str:
+    f = _rank_fields(p)
+    return f"{f['rank']} (score {f['score']:.2f})" if f["rank"] is not None and f["score"] is not None else "-"
+
+
+def _rank_fields(p) -> dict:
+    rank, score = p.get("rank"), p.get("score")
+    return {"rank": None if rank is None or pd.isna(rank) else int(rank),
+            "score": None if score is None or pd.isna(score) else float(score),
+            "score_detail": p.get("score_detail")}
 
 
 def run_trade(clients: Clients, log: Logbook, candidates: pd.DataFrame, do_submit: bool) -> None:
@@ -107,9 +124,9 @@ def run_trade(clients: Clients, log: Logbook, candidates: pd.DataFrame, do_submi
     for p in plans:
         d = p["decision"]
         if d.approved:
-            print(f"  BUY  {p['contract']} x{d.qty} @ {d.limit_price} (premium {d.premium})")
+            print(f"  BUY  #{_rk(p)} {p['contract']} x{d.qty} @ {d.limit_price} (premium {d.premium})")
         else:
-            print(f"  SKIP {p['contract']}: {d.reason}")
+            print(f"  SKIP #{_rk(p)} {p['contract']}: {d.reason}")
 
     order_ids = submit(clients, plans) if do_submit else {}
     log_plans(log, plans, order_ids, do_submit)
