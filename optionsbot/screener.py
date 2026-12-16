@@ -18,7 +18,8 @@ from .config import RESEARCH, RISK, SETTINGS, Credentials, Settings
 from .contracts import pick_contract
 from .data import Clients, get_daily_bars
 from .ranking import breakout_atr, rank_candidates
-from .research import run_research
+from .intraday import run_intraday
+from .research import rebuild_prices, run_research
 from .universe import prefilter, resolve_universe
 from .alerts import Notifier, send_daily_summary, send_error, send_run_alert, send_test
 from .followup import is_trading_day, market_today, run_followup
@@ -149,9 +150,13 @@ def main() -> None:
     followup.add_argument("--force", action="store_true",
                           help="run even if the market was closed today")
     sub.add_parser("alert-test", help="send a test message to Telegram")
+    intra = sub.add_parser("intraday", help="mid-session quote for every followed contract (read-only)")
+    intra.add_argument("--force", action="store_true", help="run even if the market is closed")
     collect = sub.add_parser("collect", help="research data only: prices, shadow signals, market context, "
                                              "earnings, option samples, fills (read-only)")
     collect.add_argument("--force", action="store_true", help="run even if the market was closed today")
+    collect.add_argument("--rebuild-prices", action="store_true",
+                         help="one-off: re-fetch all stored prices split-adjusted and re-score past days")
     export = sub.add_parser("export", help="write the logbook to CSV files for analysis")
     export.add_argument("--date", help="only this run date, YYYY-MM-DD (default: everything)")
     export.add_argument("--out", help="output folder (default: data/exports/<date or all>)")
@@ -179,6 +184,8 @@ def main() -> None:
     try:
         if args.cmd == "manage":
             manage(clients, submit=do_submit, log=log)
+        elif args.cmd == "intraday":
+            run_intraday(clients, log, market_today(), force=args.force)
         elif args.cmd in ("followup", "collect"):
             try:   # end-of-day account snapshot, so the daily summary shows closing equity and cash
                 log.account(clients.trading.get_account())
@@ -188,7 +195,9 @@ def main() -> None:
             open_day = args.force or is_trading_day(clients, day)
             if args.cmd == "followup":   # first, so the follow-ups are saved even if research fails
                 counts = run_followup(clients, log, force=args.force)
-            if (args.cmd == "collect" or RESEARCH.enabled) and open_day:
+            if args.cmd == "collect" and getattr(args, "rebuild_prices", False):
+                rebuild_prices(clients, log, day)
+            elif (args.cmd == "collect" or RESEARCH.enabled) and open_day:
                 run_research(clients, log, day)
             elif not open_day:
                 print(f"{day} was not a trading day: no research collection. (Use --force to run anyway.)")

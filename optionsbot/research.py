@@ -111,22 +111,101 @@ def stored_last_dates(db_path: str) -> Dict[str, str]:
 def collect_prices(clients, log: Logbook, symbols: List[str], today: date,
                    s: Settings = SETTINGS, rs: ResearchSettings = RESEARCH) -> dict:
     """Bring the local price history up to date. Symbols seen in the last 10 days get the
-    last 10 days again (harmless overlap catches late corrections); others are backfilled."""
+    last 10 days again (harmless overlap catches late corrections); others are backfilled.
+
+    Prices are split-adjusted. When a stock splits, Alpaca rescales its whole history, so the
+    newly fetched days no longer match what is stored: those stocks are detected from the
+    overlap and their full history is fetched again and replaced."""
     last = stored_last_dates(log.path)
     recent = (today - timedelta(days=10)).isoformat()
     fresh = [x for x in symbols if last.get(x) and last[x] >= recent]
     stale = [x for x in symbols if x not in set(fresh)]
-    stats = {"symbols": len(symbols), "updated": len(fresh), "backfilled": len(stale), "rows": 0, "failed": 0}
+    stats = {"symbols": len(symbols), "updated": len(fresh), "backfilled": len(stale), "rows": 0, "failed": 0,
+             "resplit": 0}
+    resplit: List[str] = []
     for group, days in ((fresh, 10), (stale, rs.backfill_days)):
         for i in range(0, len(group), rs.chunk_size):   # fetch, store, forget: one chunk in memory at a time
             failed: set = set()
             bars = get_daily_bars(clients, group[i:i + rs.chunk_size], s, days=days, failed=failed)
+            if days == 10 and len(bars):
+                changed = rescaled_symbols(log.path, bars)
+                resplit += changed
+                if changed:
+                    bars = bars[~bars.index.get_level_values(0).isin(changed)]
             stats["rows"] += log.bars_bulk(bars)
             stats["failed"] += len(failed)
             del bars
         gc.collect()
+    for i in range(0, len(resplit), rs.chunk_size):       # split since last time: replace the history
+        chunk = resplit[i:i + rs.chunk_size]
+        bars = get_daily_bars(clients, chunk, s, days=rs.backfill_days)
+        delete_bars(log, chunk)
+        stats["rows"] += log.bars_bulk(bars)
+    stats["resplit"] = len(resplit)
     print(f"Prices: {stats['updated']} stocks updated, {stats['backfilled']} backfilled, "
-          f"{stats['rows']:,} bars stored" + (f", {stats['failed']} failed" if stats["failed"] else ""))
+          f"{stats['rows']:,} bars stored" + (f", {stats['failed']} failed" if stats["failed"] else "")
+          + (f", {len(resplit)} re-fetched after a split ({', '.join(resplit[:5])}"
+             f"{'...' if len(resplit) > 5 else ''})" if resplit else ""))
+    return stats
+
+
+def rescaled_symbols(db_path: str, bars: pd.DataFrame, tolerance: float = 0.02) -> List[str]:
+    """Symbols whose newly fetched closes disagree with the stored closes for the same days by
+    more than `tolerance`: a split (or a correction) has rescaled their history."""
+    from .logbook import pd_dates
+    df = bars.reset_index()
+    ts_col = "timestamp" if "timestamp" in df.columns else df.columns[1]
+    new = pd.DataFrame({"symbol": df["symbol"], "date": pd_dates(df[ts_col]), "new": df["close"].astype(float)})
+    syms = sorted(new["symbol"].unique())
+    conn = sqlite3.connect(db_path)
+    try:
+        marks = ",".join("?" * len(syms))
+        old = pd.read_sql_query(f"SELECT symbol, date, close AS old FROM underlying_bars "
+                                f"WHERE symbol IN ({marks}) AND date >= ?", conn, params=(*syms, new["date"].min()))
+    finally:
+        conn.close()
+    both = new.merge(old, on=["symbol", "date"])
+    both = both[(both["old"] > 0) & both["new"].notna()]
+    bad = both[(both["new"] / both["old"] - 1).abs() > tolerance]
+    return sorted(bad["symbol"].unique())
+
+
+def delete_bars(log: Logbook, symbols: List[str]) -> None:
+    if log.conn is None or not symbols:
+        return
+    log.conn.execute(f"DELETE FROM underlying_bars WHERE symbol IN ({','.join('?' * len(symbols))})", list(symbols))
+    log.conn.commit()
+
+
+def rebuild_prices(clients, log: Logbook, today: date, s: Settings = SETTINGS,
+                   rs: ResearchSettings = RESEARCH) -> dict:
+    """One-off: throw away the stored price history, fetch it again split-adjusted, and
+    recompute the shadow signals and market context for every day already recorded.
+    Use it once after switching to split-adjusted prices."""
+    from .earnings import next_earnings
+    from .universe import resolve_universe
+    conn = sqlite3.connect(log.path)
+    try:
+        ensure_schema(conn)
+        days = [r[0] for r in conn.execute("SELECT DISTINCT date FROM shadow_signals ORDER BY date")]
+        notes = conn.execute("SELECT date, symbol, option_sample FROM shadow_signals "
+                             "WHERE option_sample IS NOT NULL").fetchall()
+        conn.execute("DELETE FROM underlying_bars")
+        conn.commit()
+    finally:
+        conn.close()
+    print(f"Rebuilding prices: stored history cleared; re-fetching, then re-scoring {len(days)} day(s)")
+    universe, source = resolve_universe(clients, s)
+    stats = collect_prices(clients, log, sorted(set(universe) | set(rs.context_symbols)), today, s, rs)
+    for d in days:
+        day = date.fromisoformat(d)
+        shadow, ctx = shadow_scan(log, universe, day, s, rs, next_earnings(log.path, day))
+        market_context(log, shadow, ctx)
+    if notes and log.conn is not None:
+        log.conn.executemany("UPDATE shadow_signals SET option_sample = ? WHERE date = ? AND symbol = ?",
+                             [(n, d, sym) for d, sym, n in notes])
+        log.conn.commit()
+    stats["rescored_days"] = len(days)
     return stats
 
 
