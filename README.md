@@ -28,6 +28,7 @@ python -m optionsbot manage --submit  # cancel/sell on the PAPER account
 python -m optionsbot followup         # end of day: re-price every contract looked at (read-only)
 python -m optionsbot collect          # research data only (normally runs inside followup)
 python -m optionsbot alert-test       # send a test message to Telegram
+python -m optionsbot report --days 7   # performance report in the terminal (no keys needed)
 python -m optionsbot export           # dump the logbook to CSV files for analysis
 ```
 
@@ -127,6 +128,17 @@ Treat the token like a password: anyone with it can send messages as your bot. I
 - Dry runs are silent by default (`notify_dry_run = False`). Holds and skips never alert.
 
 A failed send prints a warning and never stops a run. Messages are built from the logbook, so they say what was recorded. In cron, `.env` is loaded as in the follow-up example, so alerts work there too.
+
+## Performance report
+`python -m optionsbot report` prints a report in the terminal straight from the logbook. It needs no Alpaca keys, makes no API calls and uses under 100 MB, so it's safe to run on the VM next to the bots.
+
+```bash
+python -m optionsbot report                     # since the first run
+python -m optionsbot report --days 7            # the last week
+python -m optionsbot report --since 2026-12-09 --save reports/week1   # also writes report.txt and CSVs
+```
+
+Sections: run health, account, trading (orders, fill rate, exits, open positions, real P&L), option results by what the bot did with them (bought / ignored / passed over / sampled), whether higher-ranked candidates did better, a signal test across every optionable stock (each breakout's move against the average stock that day, by price band, volume and tradability, with 95% intervals), option cost and results for cheap stocks, and the market. A week of data is a first look, not proof: the caveats at the end explain why.
 
 ## Analysis notebook
 `analysis/logbook_analysis.ipynb` reads the logbook and answers: is the bot healthy, where do candidates drop out and why, what do the contracts look like, would different filter settings find more, **does the breakout signal beat just being long or short on any day**, what did it buy versus ignore, **did the options it picked make more than the alternatives it passed over**, and how did the trades turn out. Every section copes with an empty logbook.
