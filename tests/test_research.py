@@ -190,7 +190,7 @@ def test_sample_options_logs_chain_and_followup_tracks_sample(tmp_path):
     assert pick["dte"] == 35 and abs(pick["strike"] - spots["CHEAP"]) < 0.06
     notes = dict(conn.execute("SELECT symbol, option_sample FROM shadow_signals").fetchall())
     assert notes["CHEAP"].startswith("sampled") and notes["FLAT"] is None
-    todo = tracking_list(log.path, TODAY)
+    todo = tracking_list(log.path, date.today())   # rows are stamped with the real clock
     assert len(todo) == 3 and set(todo["role"]) == {"sampled"}
 
 
