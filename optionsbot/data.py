@@ -6,6 +6,7 @@ from typing import Optional
 import pandas as pd
 from alpaca.data.historical import StockHistoricalDataClient
 from alpaca.data.historical.option import OptionHistoricalDataClient
+from alpaca.data.enums import Adjustment
 from alpaca.data.requests import StockBarsRequest
 from alpaca.data.timeframe import TimeFrame
 from alpaca.trading.client import TradingClient
@@ -33,7 +34,8 @@ def get_daily_bars(clients: Clients, symbols, s: Settings, days: int = 0,
     start = date.today() - timedelta(days=days or s.history_days)
     frames = []
     for chunk in _chunks(symbols, max(1, s.bar_batch)):
-        req = StockBarsRequest(symbol_or_symbols=chunk, timeframe=TimeFrame.Day, start=start)
+        req = StockBarsRequest(symbol_or_symbols=chunk, timeframe=TimeFrame.Day, start=start,
+                               adjustment=Adjustment(s.bar_adjustment) if s.bar_adjustment else None)
         for attempt in range(3):
             try:
                 df = clients.stock.get_stock_bars(req).df

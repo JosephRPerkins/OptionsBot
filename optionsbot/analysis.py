@@ -319,7 +319,7 @@ def summarise_followup(at: pd.DataFrame, by: str = "role") -> pd.DataFrame:
             "mean_bid_return", "mean_underlying_dir"]
     if at.empty:
         return pd.DataFrame(columns=cols)
-    out = (at.groupby([by, "horizon_days"])
+    out = (at.groupby([by, "horizon_days"], observed=True)
            .agg(n=("contract", "count"), mean_mid_return=("mid_return", "mean"),
                 median_mid_return=("mid_return", "median"),
                 hit_rate=("mid_return", lambda x: float((x.dropna() > 0).mean()) if x.notna().any() else np.nan),
@@ -365,7 +365,7 @@ def summarise_shadow(fwd: pd.DataFrame, by: Sequence[str] = ("price_band", "brea
         if col not in fwd or fwd[col].notna().sum() == 0:
             continue
         x = fwd.dropna(subset=[col])
-        parts.append(x.groupby(list(by), dropna=False)[col]
+        parts.append(x.groupby(list(by), dropna=False, observed=True)[col]
                      .agg(n="count", mean_dir_ret="mean", median_dir_ret="median",
                           hit_rate=lambda v: float((v > 0).mean()))
                      .reset_index().assign(horizon=h))
@@ -392,7 +392,7 @@ def sample_affordability(c: pd.DataFrame) -> pd.DataFrame:
                                      "median_spread", "passed_filters"])
     s["price_band"] = s["spot"].map(price_band)
     s["cost"] = s["mid"] * 100
-    out = (s.groupby("price_band")
+    out = (s.groupby("price_band", observed=True)
            .agg(contracts=("contract", "count"), median_cost=("cost", "median"),
                 p25_cost=("cost", lambda v: v.quantile(0.25)), p75_cost=("cost", lambda v: v.quantile(0.75)),
                 median_spread=("spread_pct", "median"), passed_filters=("passed_filters", "mean"))

@@ -23,6 +23,7 @@ from optionsbot.contracts import evaluate_contracts
 from optionsbot.exits import evaluate_exit
 from optionsbot import research
 from optionsbot.fills import sync_fills
+from optionsbot.intraday import run_intraday
 from optionsbot.followup import run_followup
 from optionsbot.logbook import TABLES, Logbook, settings_snapshot
 from optionsbot.orders import plan_trades
@@ -306,6 +307,7 @@ def build(path: str, days: int = 60, seed: int = 7) -> str:
             research.market_context(log, shadow, ctx)
             research.sample_options(clients, log, shadow, day, pause=0)
             sync_fills(clients, log, day)
+            run_intraday(clients, log, day, force=True)
             run_followup(clients, log, today=day)
         log.finish("ok")
         log.conn.close()

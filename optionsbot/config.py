@@ -35,6 +35,9 @@ class Settings:
     prefilter_slack: float = 0.5     # pre-screen keeps stocks at half the dollar-volume minimum,
                                      # because it averages fewer days; the full check is exact
     bar_batch: int = 200             # symbols per market-data request
+    # Daily bars are split-adjusted, so a stock split or reverse split doesn't look like a
+    # 50% crash or a 1,000% jump (which would create fake breakouts)
+    bar_adjustment: str = "split"
     # The static list: used when universe_mode is "static", and as the fallback if Alpaca's
     # asset list can't be fetched
     universe: tuple = ("AAPL", "MSFT", "NVDA", "AMZN", "META", "TSLA", "AMD", "SPY", "QQQ")

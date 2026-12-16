@@ -69,6 +69,8 @@ def load(db: str, since: Optional[str]) -> Dict[str, pd.DataFrame]:
                     "would_trade FROM shadow_signals WHERE date >= ?", (since,))
     t["bars"] = q("SELECT symbol, date, close FROM underlying_bars WHERE date >= ?", (since,))
     t["market"] = q("SELECT * FROM market_context WHERE date >= ? ORDER BY date", (since,))
+    t["intraday"] = q("SELECT date, contract, role, entry_spot, spread_pct FROM intraday_quotes "
+                      "WHERE date >= ? AND spread_pct IS NOT NULL", (since,))
     conn.close()
     for name in ("followups",):
         if not t[name].empty:
@@ -78,9 +80,22 @@ def load(db: str, since: Optional[str]) -> Dict[str, pd.DataFrame]:
 
 
 # ---- small statistics helpers --------------------------------------------------------------
-def mean_ci(x: pd.Series, n_boot: int = 2000, seed: int = 0):
-    """Mean with a 95% bootstrap interval. Returns (n, mean, low, high)."""
+def winsorise(x: np.ndarray, tail: float = 0.025) -> np.ndarray:
+    """Clip the most extreme values (the top and bottom 2.5%) to the 2.5th/97.5th percentile, so
+    a handful of freak moves (a data glitch, a squeeze, a buyout) can't dominate an average."""
+    if len(x) < 10:
+        return x
+    lo, hi = np.percentile(x, [100 * tail, 100 * (1 - tail)])
+    return np.clip(x, lo, hi)
+
+
+def mean_ci(x: pd.Series, n_boot: int = 2000, seed: int = 0, robust: bool = True):
+    """Mean with a 95% bootstrap interval. Returns (n, mean, low, high).
+
+    robust=True (the default) uses the winsorised mean, which is what the verdicts rest on."""
     x = pd.to_numeric(x, errors="coerce").dropna().to_numpy()
+    if robust:
+        x = winsorise(x)
     if len(x) < 3:
         return len(x), (float(x.mean()) if len(x) else np.nan), np.nan, np.nan
     rng = np.random.default_rng(seed)
@@ -101,14 +116,16 @@ def excess_returns(fwd: pd.DataFrame, horizons=SHADOW_H) -> pd.DataFrame:
 
 def ci_table(df: pd.DataFrame, by, col_prefix: str, horizons) -> pd.DataFrame:
     rows = []
-    groups = df.groupby(by, dropna=False) if by else [("all", df)]
+    groups = df.groupby(by, dropna=False, observed=True) if by else [("all", df)]
     for key, g in groups:
         for h in horizons:
-            n, m, lo, hi = mean_ci(g[f"{col_prefix}_{h}"])
+            vals = pd.to_numeric(g[f"{col_prefix}_{h}"], errors="coerce").dropna()
+            n, m, lo, hi = mean_ci(vals)
             if n == 0:
                 continue
             k = key if isinstance(key, tuple) else (key,)
-            rows.append({**dict(zip(by or ["group"], k)), "horizon_days": h, "n": n, "mean": m,
+            rows.append({**dict(zip(by or ["group"], k)), "horizon_days": h, "n": n,
+                         "median": float(vals.median()), "raw_mean": float(vals.mean()), "mean": m,
                          "ci_low": lo, "ci_high": hi,
                          "verdict": ("better" if lo > 0 else "worse" if hi < 0 else "can't tell yet")
                          if not np.isnan(lo) else "too few"})
@@ -126,9 +143,9 @@ def sort_bands(df: pd.DataFrame) -> pd.DataFrame:
 
 
 # ---- printing --------------------------------------------------------------------------------
-PCT_COLS = ("mean", "ci_low", "ci_high", "mean_mid_return", "median_mid_return", "hit_rate", "mean_bid_return",
+PCT_COLS = ("mean", "median", "raw_mean", "ci_low", "ci_high", "mean_mid_return", "median_mid_return", "hit_rate", "mean_bid_return",
             "mean_underlying_dir", "mean_dir_ret", "median_dir_ret", "median_spread", "passed_filters",
-            "pnl_pct", "spread_pct", "unrealized_plpc")
+            "pnl_pct", "spread_pct", "unrealized_plpc", "intraday_spread", "close_spread")
 
 
 def fmt(df: pd.DataFrame) -> str:
@@ -169,6 +186,25 @@ class Report:
         if self.save is not None:
             (self.save / "report.txt").write_text("\n".join(self.lines))
             print(f"\nSaved report.txt and CSV tables to {self.save}/")
+
+
+def spread_comparison(intraday: pd.DataFrame, followups: pd.DataFrame) -> pd.DataFrame:
+    """Median bid/ask spread (% of mid) per stock price band: mid-session vs after the close."""
+    from .research import price_band
+    if intraday.empty or followups.empty:
+        return pd.DataFrame()
+    f = followups[(followups["bid"] > 0) & (followups["ask"] >= followups["bid"])].copy()
+    f["date"] = pd.to_datetime(f["followup_date"]).dt.strftime("%Y-%m-%d")
+    f["close_spread"] = (f["ask"] - f["bid"]) / ((f["ask"] + f["bid"]) / 2)
+    m = intraday.merge(f[["date", "contract", "close_spread"]], on=["date", "contract"])
+    if m.empty:
+        return pd.DataFrame()
+    m["price_band"] = m["entry_spot"].map(price_band)
+    out = (m.groupby("price_band").agg(contracts=("contract", "count"),
+                                       median=("spread_pct", "median"), raw_mean=("close_spread", "median"))
+           .reset_index().rename(columns={"median": "median_spread", "raw_mean": "close_spread"}))
+    out["intraday_spread"] = out.pop("median_spread")
+    return sort_bands(out[["price_band", "contracts", "intraday_spread", "close_spread"]])
 
 
 # ---- the report ------------------------------------------------------------------------------
@@ -255,7 +291,8 @@ def run(db: str, since: Optional[str] = None, save: Optional[str] = None) -> Rep
         rows = []
         for (g, h), x in sub.groupby(["group", "horizon_days"]):
             n, m, lo, hi = mean_ci(x["mid_return"])
-            rows.append({"group": g, "horizon_days": h, "n": n, "mean": m, "ci_low": lo, "ci_high": hi})
+            rows.append({"group": g, "horizon_days": h, "n": n, "median": x["mid_return"].median(),
+                         "mean": m, "ci_low": lo, "ci_high": hi})
         r.table("bought_vs_ignored", pd.DataFrame(rows))
 
     # 5. Ranking
@@ -274,7 +311,10 @@ def run(db: str, since: Optional[str] = None, save: Optional[str] = None) -> Rep
         r.out(f"  {sh['date'].nunique()} days, {sh['symbol'].nunique():,} stocks, {len(bo):,} breakouts "
               f"({(bo['breakout_side'] == 'call').sum()} call, {(bo['breakout_side'] == 'put').sum()} put).")
         r.out("  'excess' = the stock's move in the breakout direction MINUS the average stock's move\n"
-              "  that day. Positive means the breakout beat the crowd. 'verdict' uses the 95% interval.")
+              "  that day. Positive means the breakout beat the crowd.\n"
+              "  mean = average with the most extreme 5% of moves clipped (so a few freak moves can't\n"
+              "  dominate); raw_mean = plain average; ci = 95% interval of the clipped mean, which the\n"
+              "  verdict uses. If raw_mean and median disagree a lot, a few outliers are at work.")
         r.table("signal_overall", ci_table(bo, ["breakout_side"], "excess", SHADOW_H), "\nAll breakouts:")
         r.table("signal_by_price_band", ci_table(bo, ["price_band"], "excess", SHADOW_H), "\nBy stock price band ($):")
         b2 = bo.assign(volume=pd.cut(bo["rel_volume"], [0, 1.5, 3, np.inf], labels=["<1.5x", "1.5-3x", "3x+"]))
@@ -297,6 +337,11 @@ def run(db: str, since: Optional[str] = None, save: Optional[str] = None) -> Rep
             fs["price_band"] = fs["entry_spot"].map(price_band)
             out = A.summarise_followup(A.followup_at_horizons(fs, FOLLOW_H), "price_band")
             r.table("sampled_results_by_band", sort_bands(out), "\nHow the sampled options have done, by stock price band:")
+
+    r.out("")
+    r.table("spread_intraday_vs_close", spread_comparison(t["intraday"], f),
+            "Spread during the session vs after the close, same contracts and days (the intraday\n"
+            "job records the first; if it isn't scheduled yet this table is empty):")
 
     # 8. Market
     r.h("8. MARKET over the period")

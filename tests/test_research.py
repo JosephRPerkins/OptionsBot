@@ -351,3 +351,52 @@ def test_snapshots_requested_in_batches_of_100():
         return {x: x for x in req.symbol_or_symbols}
     out = get_snapshots(NS(option=NS(get_option_snapshot=snap)), [f"S{i}" for i in range(250)])
     assert sizes == [100, 100, 50] and len(out) == 250
+
+
+# ---- split adjustment ------------------------------------------------------------------------
+def test_bars_requested_split_adjusted():
+    from optionsbot.data import get_daily_bars
+    seen = []
+
+    def bars(req):
+        seen.append(req.adjustment)
+        return NS(df=pd.DataFrame())
+    get_daily_bars(NS(stock=NS(get_stock_bars=bars)), ["AAA"], SETTINGS)
+    assert str(getattr(seen[0], "value", seen[0])) == "split"
+
+
+def test_split_since_last_update_refetches_history(tmp_path):
+    fr = frames_fixture()
+    log = logbook(tmp_path)
+    stock = Stock(fr)
+    research.collect_prices(NS(stock=stock), log, list(fr), TODAY)
+    # BIG does a 4-for-1 split: Alpaca now returns its WHOLE history divided by 4
+    fr["BIG"] = fr["BIG"].assign(**{c: fr["BIG"][c] / 4 for c in ("open", "high", "low", "close", "vwap")})
+    stats = research.collect_prices(NS(stock=stock), log, list(fr), TODAY)
+    assert stats["resplit"] == 1
+    conn = sqlite3.connect(log.path)
+    stored = pd.read_sql_query("SELECT date, close FROM underlying_bars WHERE symbol='BIG' ORDER BY date", conn)
+    expect = fr["BIG"]["close"]
+    assert stored["close"].iloc[0] == pytest.approx(expect.iloc[-len(stored)])   # old history rescaled too
+    assert stored["close"].iloc[-1] == pytest.approx(expect.iloc[-1])
+    assert research.collect_prices(NS(stock=stock), log, list(fr), TODAY)["resplit"] == 0
+
+
+def test_rebuild_prices_rescores_days_and_keeps_notes(tmp_path, monkeypatch):
+    fr = frames_fixture()
+    assets = [{"symbol": s, "tradable": True, "attributes": ["has_options"]} for s in ("BIG", "CHEAP", "DOWN", "FLAT")]
+    clients = NS(stock=Stock(fr), trading=NS(get=lambda p, q: assets))
+    log = logbook(tmp_path)
+    research.collect_prices(clients, log, list(fr), TODAY)
+    research.shadow_scan(log, ["BIG", "CHEAP", "DOWN", "FLAT"], TODAY)
+    log.conn.execute("UPDATE shadow_signals SET option_sample = 'sampled X' WHERE symbol = 'BIG'")
+    log.conn.commit()
+    log.conn.execute("UPDATE underlying_bars SET close = close * 10 WHERE symbol = 'CHEAP'")   # corrupt it
+    log.conn.commit()
+    stats = research.rebuild_prices(clients, log, TODAY)
+    conn = sqlite3.connect(log.path)
+    assert stats["rescored_days"] == 1
+    assert conn.execute("SELECT option_sample FROM shadow_signals WHERE symbol='BIG'").fetchone()[0] == "sampled X"
+    close = conn.execute("SELECT close FROM underlying_bars WHERE symbol='CHEAP' ORDER BY date DESC").fetchone()[0]
+    assert close == pytest.approx(fr["CHEAP"]["close"].iloc[-1])
+    assert conn.execute("SELECT COUNT(*) FROM market_context").fetchone()[0] == 1

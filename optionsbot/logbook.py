@@ -27,6 +27,8 @@ Research tables (filled by the end-of-day collection; see optionsbot/research.py
     account_activities   fills, fees, option expiries/assignments from Alpaca's activity feed
     closed_trades        option round trips rebuilt from fills: entry, exit, P&L, slippage, fees
     earnings             earnings dates (optional, needs a free Finnhub key)
+    intraday_quotes      a mid-session quote for every followed contract (`intraday` job), so
+                         spreads can be judged while the market is open, not after the close
 
 A logging failure prints a warning and never stops a trading run.
 """
@@ -150,6 +152,11 @@ CREATE TABLE IF NOT EXISTS closed_trades (
     exit_kind TEXT, cost REAL, proceeds REAL, fees REAL, pnl REAL, pnl_pct REAL, holding_days REAL,
     rebuilt_at TEXT
 );
+CREATE TABLE IF NOT EXISTS intraday_quotes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, ts TEXT, date TEXT, contract TEXT,
+    symbol TEXT, side TEXT, role TEXT, dte INTEGER, entry_spot REAL, bid REAL, ask REAL, mid REAL,
+    spread_pct REAL, bid_size REAL, ask_size REAL, iv REAL, delta REAL, quote_ts TEXT
+);
 CREATE TABLE IF NOT EXISTS earnings (
     symbol TEXT, date TEXT, hour TEXT, eps_estimate REAL, eps_actual REAL,
     revenue_estimate REAL, revenue_actual REAL, quarter INTEGER, year INTEGER, fetched_at TEXT,
@@ -176,7 +183,7 @@ TABLES = [
     "runs", "account_snapshots", "underlying_bars", "underlying_scans",
     "contract_candidates", "decisions", "position_snapshots", "order_snapshots",
     "contract_followups", "shadow_signals", "market_context", "order_history",
-    "account_activities", "closed_trades", "earnings",
+    "account_activities", "closed_trades", "earnings", "intraday_quotes",
 ]
 
 

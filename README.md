@@ -27,6 +27,7 @@ python -m optionsbot manage           # show stale orders and exits (dry run)
 python -m optionsbot manage --submit  # cancel/sell on the PAPER account
 python -m optionsbot followup         # end of day: re-price every contract looked at (read-only)
 python -m optionsbot collect          # research data only (normally runs inside followup)
+python -m optionsbot intraday         # mid-session quote for every followed contract (read-only)
 python -m optionsbot alert-test       # send a test message to Telegram
 python -m optionsbot report --days 7   # performance report in the terminal (no keys needed)
 python -m optionsbot export           # dump the logbook to CSV files for analysis
@@ -99,6 +100,13 @@ The `followup` job also collects data for future analysis. It's read-only and ne
 | Upcoming earnings dates (optional) | `earnings`, plus `days_to_earnings` / `earnings_before_expiry` | options lose value after earnings |
 
 The daily Telegram summary gains lines for closed trades, the research scan and the market. Sections 10 to 14 of the analysis notebook use all of this.
+
+**Split-adjusted prices:** daily prices are requested split-adjusted, so a split or reverse split doesn't look like a crash or a 1,000% jump (which creates fake breakouts). When a stock splits after its history was stored, the daily update notices the mismatch and re-fetches that stock's history. Logbooks created before this change should be rebuilt once with `python -m optionsbot collect --rebuild-prices` (a few minutes; it also re-scores the days already recorded).
+
+**Mid-session quotes:** the end-of-day job prices options after the close, when spreads are widest. Schedule `intraday` once during the session so the report can compare spreads while the market is open with spreads after the close. 19:30 UTC is 14:30 New York in winter and 15:30 in summer, both during the session:
+```cron
+30 19 * * 1-5  cd ~/OptionsBot && set -a && . ./.env && set +a && .venv/bin/python -m optionsbot intraday >> logs/intraday.log 2>&1
+```
 
 **First run:** the price backfill for several thousand stocks takes a few minutes and adds about 150 MB to the logbook. After that each day adds a few MB. Stocks are processed `chunk_size` (100) at a time, so memory stays low: in a test with 5,000 stocks the whole collection peaked at about 135 MB, which fits on a 1 GB VM. Lower `chunk_size` if memory is tight.
 
