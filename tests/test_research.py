@@ -18,6 +18,19 @@ from optionsbot.signals import analyse_stock_detailed
 TODAY = date(2026, 12, 9)
 
 
+@pytest.fixture(autouse=True)
+def frozen_clock(monkeypatch):
+    """Price requests count back from 'today', so today must match the test prices."""
+    import optionsbot.data as D
+
+    class Frozen(date):
+        @classmethod
+        def today(cls):
+            return TODAY
+    monkeypatch.setattr(D, "date", Frozen)
+
+
+
 # ---- helpers ------------------------------------------------------------------------
 def series(closes, end=TODAY, vol=2e6, last_vol=None):
     idx = pd.bdate_range(end=pd.Timestamp(end), periods=len(closes))
