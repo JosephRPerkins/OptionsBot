@@ -49,7 +49,8 @@ Defined in `optionsbot/config.py` (`ExitSettings`) and enforced in `optionsbot/e
 - Stop loss at -50%, sold at the bid so it fills
 - Time exit at 7 days to expiry or less, sold at the bid (time decay accelerates near expiry)
 - Unfilled buy orders older than 60 minutes are cancelled
-- Positions that already have an open sell order are left alone
+- Unfilled sell orders are re-priced to the current bid on every `manage` run, so a missed fill can't block the stop-loss for the rest of the day. A take-profit goes in at the mid first, then moves to the bid; if it drops out of profit before filling, the order is cancelled and the position is held with its stop active
+- Sell orders you place yourself are never touched
 - If a position near expiry has no usable quote, it is flagged for manual closing rather than guessed at
 
 Run `manage` on a schedule (or by hand) during market hours. All of these numbers are starting guesses to tune on paper.
@@ -148,6 +149,17 @@ python -m optionsbot report --since 2026-12-09 --save reports/week1   # also wri
 
 Sections: run health, account, trading (orders, fill rate, exits, open positions, real P&L), option results by what the bot did with them (bought / ignored / passed over / sampled), whether higher-ranked candidates did better, a signal test across every optionable stock (each breakout's move against the average stock that day, by price band, volume and tradability, with 95% intervals), option cost and results for cheap stocks, and the market. A week of data is a first look, not proof: the caveats at the end explain why.
 
+## Backtest
+`python -m optionsbot backtest` tests the breakout signal on years of past prices, and replays the bot's sizing rules under different limits on how much may point the same way. It never places an order. History goes in its own file (`data/history.db`); if the download is interrupted, run it again and it carries on.
+
+```bash
+python -m optionsbot backtest --sample 500 --save reports/backtest-quick   # quick look first
+nohup nice python -m optionsbot backtest --save reports/backtest > logs/backtest.log 2>&1 &   # everything
+python -m optionsbot backtest --no-fetch --spread 0.10                     # re-run with other costs
+```
+
+Past option prices aren't available, so option returns are **modelled** (at-the-money, 45 days, fixed volatility). Use them to compare policies, not to predict profit. The other limits are listed at the end of the report.
+
 ## Analysis notebook
 `analysis/logbook_analysis.ipynb` reads the logbook and answers: is the bot healthy, where do candidates drop out and why, what do the contracts look like, would different filter settings find more, **does the breakout signal beat just being long or short on any day**, what did it buy versus ignore, **did the options it picked make more than the alternatives it passed over**, and how did the trades turn out. Every section copes with an empty logbook.
 
@@ -178,4 +190,3 @@ python -m pytest tests -q
 ## Roadmap
 - Signal-based exits (e.g. close a call if the underlying loses its breakout)
 - Scheduling `trade` and `manage` as background jobs
-- Backtesting the underlying signal
