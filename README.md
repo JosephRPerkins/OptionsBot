@@ -158,6 +158,8 @@ nohup nice python -m optionsbot backtest --save reports/backtest > logs/backtest
 python -m optionsbot backtest --no-fetch --spread 0.10                     # re-run with other costs
 ```
 
+`python -m optionsbot compare --save reports/compare` then tests other signals and longer holds (`optionsbot/compare.py`) on the same history: rules are judged on the earlier years, and only promising ones are checked on the last 18 months.
+
 Past option prices aren't available, so option returns are **modelled** (at-the-money, 45 days, fixed volatility). Use them to compare policies, not to predict profit. The other limits are listed at the end of the report.
 
 ## Analysis notebook
