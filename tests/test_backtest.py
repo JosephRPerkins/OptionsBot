@@ -71,14 +71,14 @@ def test_events_match_live_signal_and_enter_at_next_open(tmp_path):
     conn, names = history(tmp_path)
     cal, ev, paths, _ = events(conn, names)
     assert len(ev) > 50
-    for i in (0, len(ev) // 2, int((ev["day"] < N - 5).sum()) - 1):
+    for i in (0, len(ev) // 2, int((ev["day"] < N - 12).sum()) - 1):
         e = ev.iloc[i]
         df = B.load_bars(conn, [e["symbol"]]).set_index("date")
         sig, _ = analyse_stock_detailed(df.iloc[:e["day"] + 1], SETTINGS)
         assert sig.side == ("call" if e["call"] else "put") and sig.realised_vol == pytest.approx(e["rvol"], rel=1e-4)
         assert e["entry"] == pytest.approx(df["open"].iloc[e["day"] + 1])
         assert paths[i, 0] == pytest.approx(df["close"].iloc[e["day"] + 1] / e["entry"])
-        assert e["ret_3"] == pytest.approx(df["close"].iloc[e["day"] + 3] / e["entry"] - 1, abs=1e-5)
+        assert e["ret_10"] == pytest.approx(df["close"].iloc[e["day"] + 10] / e["entry"] - 1, abs=1e-5)
 
 
 def test_finds_a_planted_edge_and_not_one_that_is_absent(tmp_path):
@@ -129,7 +129,7 @@ def test_full_run(tmp_path, capsys):
     conn, names = history(tmp_path)
     B.run(conn, names, str(tmp_path / "out"), shuffles=3)
     out = capsys.readouterr().out
-    for text in ("1. THE MARKET", "2. THE SIGNAL", "3. MODELLED", "4. DIRECTION CAPS", "C variable", "CAVEATS"):
+    for text in ("1. THE MARKET", "SANITY CHECK", "2. THE SIGNAL", "3. MODELLED", "4. DIRECTION CAPS", "C variable", "CAVEATS"):
         assert text in out
     assert (tmp_path / "out" / "caps.csv").exists() and (tmp_path / "out" / "equity_curves.csv").exists()
 
@@ -149,3 +149,30 @@ def test_fetch_resumes(tmp_path, monkeypatch):
     B.fetch_history(None, conn, ["AAA", "BAD", "CCC"], 5, chunk=2)
     B.fetch_history(None, conn, ["AAA", "BAD", "CCC"], 5, chunk=2)
     assert calls == [["AAA", "BAD"], ["CCC"], ["BAD"]]
+
+
+def test_rising_market_is_reported_as_rising(tmp_path):
+    """Guards against a sign or date slip that would make everything look like it falls."""
+    conn = B.open_history(str(tmp_path / "up.db"))
+    dates = pd.bdate_range("2022-01-03", periods=500).strftime("%Y-%m-%d")
+    c = 50 * 1.002 ** np.arange(500)
+    for name in ("UP", "SPY"):
+        conn.executemany("INSERT INTO bars VALUES (?,?,?,?,?,?,?)",
+                         [(name, d, float(x / 1.002), float(x), float(x / 1.002), float(x), 1e7) for d, x in zip(dates, c)])
+    _, ev, _, (total, count) = events(conn, ["UP"])
+    for k, h in enumerate(B.HORIZONS):
+        want = 1.002 ** h - 1                               # bought at the open, held h closes
+        assert total[1, :, k].sum() / count[1, :, k].sum() == pytest.approx(want, rel=1e-6)
+        assert ev["call"].all() and ev[f"ret_{h}"].mean() == pytest.approx(want, rel=1e-4)
+
+
+def test_no_skill_means_zero_before_costs():
+    rng = np.random.default_rng(0)
+    n, vol = 40_000, 0.35
+    steps = rng.normal(-vol**2 / 2 / 252, vol / 252**0.5, (n, B.PATH_DAYS))
+    paths = np.exp(np.cumsum(steps, axis=1)).astype(np.float32)
+    ev = pd.DataFrame({"call": rng.random(n) < 0.5, "rvol": vol})
+    free = B.model_options(ev, paths, spread=0.0, iv_rv=1.0)[3]
+    paid = B.model_options(ev, paths)[3]
+    assert abs(np.nanmean(free)) < 0.02 and np.nanmean(paid) < -0.05
+    print(np.nanmean(free), np.nanmean(paid))
