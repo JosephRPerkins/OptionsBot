@@ -32,7 +32,8 @@ import pandas as pd
 from .config import RANK, RISK, SETTINGS, Settings
 from .report import Report
 
-HORIZONS = (1, 3, 5, 10, 20)
+HORIZONS = (1, 5, 10, 20, 40, 60)
+CLIP = (-0.5, 1.0)       # halving / doubling: symmetric, so freak moves are tamed without a bias
 PATH_DAYS = 29            # closes kept after entry: enough to reach the 7-days-to-expiry exit
 DTE = 45
 CAL = 7 / 5               # calendar days per trading day
@@ -138,7 +139,8 @@ def collect_events(conn, symbols: List[str], calendar: pd.Index, s: Settings = S
     Entry is the next day's OPEN: the signal is only known once the day has closed."""
     from .research import indicators
     pos = pd.Series(np.arange(len(calendar)), index=calendar)
-    total = np.zeros((len(calendar), len(HORIZONS)))
+    # [0] every stock, [1] only those passing the bot's price and volume filters
+    total = np.zeros((2, len(calendar), len(HORIZONS)))
     count = np.zeros_like(total)
     frames, paths = [], []
     for i in range(0, len(symbols), chunk):
@@ -151,14 +153,15 @@ def collect_events(conn, symbols: List[str], calendar: pd.Index, s: Settings = S
             day, n = pos[df.index].to_numpy(), len(df)
             entry = np.append(o[1:], np.nan)
             entry[entry <= 0] = np.nan
-            padded = np.append(c, np.full(PATH_DAYS + 1, np.nan))
+            padded = np.append(c, np.full(max(PATH_DAYS, max(HORIZONS)) + 1, np.nan))
             fwd = np.stack([padded[np.arange(n) + h] / entry - 1 for h in HORIZONS], axis=1)
             ok = np.isfinite(fwd) & (np.arange(n) >= s.min_bars - 1)[:, None]
-            np.add.at(total, day, np.where(ok, np.clip(np.nan_to_num(fwd), -0.5, 0.5), 0))
-            np.add.at(count, day, ok)
+            liquid = (c >= s.min_price) & (ind["avg_dollar_volume"] >= s.min_dollar_volume).to_numpy()
+            for k, use in enumerate((ok, ok & liquid[:, None])):
+                total[k, day] += np.where(use, np.clip(np.nan_to_num(fwd), *CLIP), 0)    # one row per day
+                count[k, day] += use
             pick = np.flatnonzero(ind["breakout_side"].notna().to_numpy() & (ind["bars"] >= s.min_bars).to_numpy()
-                                  & (c >= s.min_price) & (ind["avg_dollar_volume"] >= s.min_dollar_volume).to_numpy()
-                                  & np.isfinite(entry))
+                                  & liquid & np.isfinite(entry))
             if not len(pick):
                 continue
             e = ind.iloc[pick]
@@ -168,15 +171,15 @@ def collect_events(conn, symbols: List[str], calendar: pd.Index, s: Settings = S
                 "day": day[pick].astype(np.int32), "symbol": sym, "call": call, "entry": entry[pick].astype(np.float32),
                 "breakout_atr": (edge / e["atr14"].to_numpy()).astype(np.float32),
                 "rel_volume": e["rel_volume"].to_numpy(np.float32), "rvol": e["realised_vol"].to_numpy(np.float32),
-                **{f"ret_{h}": np.clip(fwd[pick, k], -0.5, 0.5).astype(np.float32) for k, h in enumerate(HORIZONS)}}))
+                **{f"ret_{h}": np.clip(fwd[pick, k], *CLIP).astype(np.float32) for k, h in enumerate(HORIZONS)}}))
             paths.append(np.stack([padded[pick + 1 + k] / entry[pick] for k in range(PATH_DAYS)], axis=1).astype(np.float32))
     if not frames:
-        return pd.DataFrame(), np.empty((0, PATH_DAYS), np.float32), total / np.maximum(count, 1)
+        return pd.DataFrame(), np.empty((0, PATH_DAYS), np.float32), (total, count)
     ev, joined = pd.concat(frames, ignore_index=True), np.concatenate(paths)
     frames.clear(), paths.clear()
     ev["symbol"] = ev["symbol"].astype("category")
     order = np.lexsort((ev["symbol"].cat.codes, ev["day"]))
-    return ev.iloc[order].reset_index(drop=True), joined[order], total / np.maximum(count, 1)
+    return ev.iloc[order].reset_index(drop=True), joined[order], (total, count)
 
 
 # ---- option model ------------------------------------------------------------------------------------
@@ -315,11 +318,11 @@ def signal_table(ev: pd.DataFrame, by: List[str], horizons=(5, 20)) -> pd.DataFr
     rows = []
     for key, g in ev.groupby(by, observed=True, sort=False):
         for h in horizons:
-            n, months, m, lo, hi = block_ci(g["day"].to_numpy(), g[f"dir_{h}"].to_numpy(float))
-            ex = block_ci(g["day"].to_numpy(), g[f"exc_{h}"].to_numpy(float))
+            n, months, m, lo, hi = block_ci(g["day"].to_numpy(), g[f"dir_{h}"].to_numpy(float), max(20, h))
+            ex = block_ci(g["day"].to_numpy(), g[f"exc_{h}"].to_numpy(float), max(20, h))
             if n:
                 rows.append({**dict(zip(by, key if isinstance(key, tuple) else (key,))), "days_held": h, "n": n,
-                             "months": months, "move": m, "ci_low": lo, "ci_high": hi, "vs_avg": ex[2],
+                             "blocks": months, "move": m, "ci_low": lo, "ci_high": hi, "vs_avg": ex[2],
                              "verdict": "too few" if np.isnan(lo) else "works" if lo > 0 else
                              "fails" if hi < 0 else "not proven"})
     return pd.DataFrame(rows)
@@ -336,7 +339,8 @@ def run(conn, symbols: List[str], save: Optional[str] = None, spread: float = 0.
     r = Report(save)
     r.out(f"Backtest: {cal[0]} to {cal[-1]}, {len(symbols):,} stocks", )
     print("Scanning every stock for breakouts...", flush=True)
-    ev, paths, avg = collect_events(conn, symbols, cal, s)
+    ev, paths, (total, count) = collect_events(conn, symbols, cal, s)
+    avg = total[1] / np.maximum(count[1], 1)
     byday = reg.set_axis(np.arange(len(cal))[-len(reg):])
     first = max(s.min_bars, int(byday.index[0]))
     byday = byday.loc[first:]
@@ -363,9 +367,24 @@ def run(conn, symbols: List[str], save: Optional[str] = None, spread: float = 0.
     r.out(f"\n  Now ({cal[-1]}): {now['regime']}, day {int(now['streak'])} of this state, "
           f"SPY volatility {now['market_vol']:.0%}")
 
+    r.h("SANITY CHECK: buying with no signal at all, measured by the same code")
+    bars = load_bars(conn, [MARKET])
+    o, c = bars["open"].to_numpy(float), bars["close"].to_numpy(float)
+    rows = []
+    for k, h in enumerate(HORIZONS):
+        t = np.arange(first, len(c) - h)
+        pool = [total[j, first:, k].sum() / max(count[j, first:, k].sum(), 1) for j in (0, 1)]
+        rows.append({"days_held": h, "SPY": (c[t + h] / o[t + 1] - 1).mean(), "every stock": pool[0],
+                     "stocks the bot could trade": pool[1]})
+    sane = pd.DataFrame(rows)
+    r.table("sanity", sane.assign(**{x: sane[x].map("{:+.2%}".format) for x in sane.columns[1:]}),
+            f"  SPY went from {c[first]:,.2f} to {c[-1]:,.2f} ({c[-1] / c[first] - 1:+.0%}) over the days tested.\n"
+            "  Average move after buying at the open on ANY day. If the market rose, these should be positive:")
+
     r.h("2. THE SIGNAL: did the stock move the right way after a breakout?")
     r.out("  move = average stock move in the direction of the bet, from the next day's open.\n"
-          "  vs_avg = the same, minus what the average stock did. You are paid on 'move', not 'vs_avg'.\n"
+          "  vs_avg = the same, minus what the average tradable stock did. You are paid on 'move'.\n"
+          "  A put's move is positive when the stock FALLS.\n"
           "  The interval resamples whole months, so it allows for stocks moving together.")
     fmtd = lambda t: t.assign(**{c: t[c].map(lambda v: "" if pd.isna(v) else f"{v:+.2%}")
                                  for c in ("move", "ci_low", "ci_high", "vs_avg")}) if len(t) else t
@@ -376,13 +395,17 @@ def run(conn, symbols: List[str], save: Optional[str] = None, spread: float = 0.
     r.h("3. MODELLED OPTIONS: average return per trade")
     cost, marks, exit_day, ret = model_options(ev, paths, spread=spread)
     ev["opt"] = ret
+    ev["free"] = model_options(ev, paths, spread=0.0, iv_rv=1.0)[3]
     rows = []
     for (g, b), x in ev.sort_values(["regime", "bet"]).groupby(["regime", "bet"], observed=True, sort=False):
         n, _, m, lo, hi = block_ci(x["day"].to_numpy(), x["opt"].to_numpy(float))
-        rows.append({"state": g, "bet": b, "n": n, "avg_return": f"{m:+.1%}", "ci_low": f"{lo:+.1%}",
+        rows.append({"state": g, "bet": b, "n": n, "before_costs": f"{x['free'].mean():+.1%}",
+                     "after_costs": f"{m:+.1%}", "ci_low": f"{lo:+.1%}",
                      "ci_high": f"{hi:+.1%}", "win_rate": f"{(x['opt'] > 0).mean():.0%}"})
     r.table("options_by_state", pd.DataFrame(rows),
-            f"At-the-money, {DTE} days, {spread:.0%} spread, the bot's exits (checked once a day):")
+            f"At-the-money, {DTE} days, {spread:.0%} spread, the bot's exits (checked once a day).\n"
+            "before_costs = no spread and options priced at fair volatility, i.e. the signal alone. A signal\n"
+            "with no skill scores about 0% before costs; the gap to after_costs is what trading costs you:")
 
     r.h("4. DIRECTION CAPS: replaying the bot's rules")
     orders = [rank_order(ev)] + [rank_order(ev, np.random.default_rng(k)) for k in range(shuffles)]
